@@ -1,0 +1,6 @@
+[build]
+  command = "npm --prefix app ci --legacy-peer-deps && npm --prefix app run build"
+  publish = "site"
+
+[build.environment]
+  NODE_VERSION = "22"
