@@ -754,8 +754,8 @@ function setupAll() {
 }
 /** EASIEST WAY for beginners: type your two values between the quotes below, save, then Run this function ONCE (see docs/SETUP.md, Part C). */
 function setupGoogleSignIn() {
-  var CLIENT_ID = 'PASTE-YOUR-CLIENT-ID.apps.googleusercontent.com';
-  var OWNER_GOOGLE_EMAIL = 'you@gmail.com';
+  var CLIENT_ID = '136500437411-h64022drngr36qfub9hu7rfij74j5pu8.apps.googleusercontent.com';
+  var OWNER_GOOGLE_EMAIL = 'saravanandeepak2007@gmail.com';
   setGoogleClientId(CLIENT_ID); setAdminEmails(OWNER_GOOGLE_EMAIL);
   Logger.log('Done. Google sign-in is switched on for: ' + OWNER_GOOGLE_EMAIL);
 }
