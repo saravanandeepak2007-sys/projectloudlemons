@@ -1,0 +1,21 @@
+{
+  "name": "loud-lemons",
+  "version": "3.0.0",
+  "description": "LOUD LEMONS wedding photo sharing (Apps Script + Drive + Sheets + GitHub Pages). Version 3: QuickDrop-based site, Google sign-in, audit fixes.",
+  "scripts": {
+    "build": "node tools/build-allinone.js",
+    "build:site": "cd app && npm install --legacy-peer-deps && npm run build",
+    "test": "node tools/build-allinone.js --check && node tests/backend-tests.js && node tests/client-tests.js && node tests/livetest-dryrun.js",
+    "test:browser": "node tests/e2e-browser.js",
+    "demo": "node tools/local-demo-server.js"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "fake-indexeddb": "^5.0.2",
+    "qrcode-generator": "^2.0.4"
+  },
+  "private": true,
+  "devDependencies": {
+    "playwright": "^1.49.0"
+  }
+}
