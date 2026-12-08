@@ -68,10 +68,19 @@ export function Guest({ eventId }: { eventId: string }) {
   const accepting = stage.k === 'ready' && stage.ev.accepting;
 
   const needName = () => { setNote({ kind: 'err', text: 'Please type your name first, then choose your photos.' }); nameInput.current?.focus(); };
+  const noPhotoSelected = useCallback(() => setNote({ kind: 'err', text: 'No photo was added. Please try again and confirm the photo in your picker.' }), []);
+  useEffect(() => {
+    const input = fileInput.current;
+    if (!input) return;
+    input.addEventListener('cancel', noPhotoSelected);
+    return () => input.removeEventListener('cancel', noPhotoSelected);
+  }, [noPhotoSelected]);
   const choose = () => { if (!cleanName()) return needName(); setNote(null); fileInput.current?.click(); };
 
   async function addFiles(list: File[]) {
-    const u = up.current; if (!u || !list.length) return;
+    if (!list.length) return noPhotoSelected();
+    const u = up.current;
+    if (!u) { setNote({ kind: 'err', text: 'The upload session is not ready yet. Please wait a moment and try again.' }); return; }
     if (!cleanName()) return needName();
     const nm = cleanName(); lsSet('ll_guest_name', nm); setNote(null);
     const bad: string[] = []; let queued = 0, skipped = 0; setPreparing(true);
