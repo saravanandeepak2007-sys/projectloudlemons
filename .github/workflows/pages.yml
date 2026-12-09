@@ -32,10 +32,11 @@ jobs:
       - name: Deploy website
         id: deployment
         uses: actions/deploy-pages@v4
+        continue-on-error: true
       - name: Wait before retrying deployment
-        if: failure()
+        if: steps.deployment.outcome == 'failure'
         run: sleep 10
       - name: Retry website deployment
         id: deployment_retry
-        if: failure()
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
