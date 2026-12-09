@@ -18,7 +18,7 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -31,4 +31,11 @@ jobs:
           path: site
       - name: Deploy website
         id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Wait before retrying deployment
+        if: failure()
+        run: sleep 10
+      - name: Retry website deployment
+        id: deployment_retry
+        if: failure()
         uses: actions/deploy-pages@v4
