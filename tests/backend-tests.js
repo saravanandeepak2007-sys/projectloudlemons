@@ -15,9 +15,9 @@ const adm = (e, action, o = {}) => e.post(Object.assign({ action, token: e.token
 /* ===================== original behaviour, still true ===================== */
 test('ping answers and leaks nothing', () => { const e = createEnv(); const r = e.get(); assert.ok(r.ok && r.version); assert.eq(Object.keys(r).sort(), ['ok', 'serverTime', 'version']); });
 test('ALL_IN_ONE.gs (the file you paste into Google) is exactly the modules joined together', () => { assert.ok(fs.readFileSync(target, 'utf8') === build(), 'run: node tools/build-allinone.js'); });
-test('setupAll makes 4 tabs with headers, master + thumbs folders, shows passphrase once', () => {
+test('setupAll makes database tabs, master + thumbs folders, shows passphrase once', () => {
   const e = createEnv(); const p = e.setup(); assert.ok(p && p.length > 20, 'passphrase shown');
-  ['Events', 'Uploads', 'Wishes', 'ActivityLog'].forEach(t => assert.ok(e.sheetRows(t).length >= 1, t));
+  ['Events', 'Accounts', 'StorageReservations', 'Uploads', 'Wishes', 'ActivityLog'].forEach(t => assert.ok(e.sheetRows(t).length >= 1, t));
   assert.eq(e.sheetRows('Uploads')[0][0], 'uploadId'); assert.ok(e.props.MASTER_ID && e.props.THUMBS_ROOT_ID && e.props.SERVER_SECRET);
   e.logs.length = 0; e.ctx.setupAll(); assert.ok(!e.logs.join('').match(/[a-f0-9]{6}-[a-f0-9]{6}-/), 'second run must not reveal a passphrase'); });
 test('passphrase, tokens and the guest-ticket secret are never in readable form where they should not be', () => { const e = boot(); assert.ok(!JSON.stringify(e.props).includes(e.pass)); assert.ok(!JSON.stringify(e.cacheStore).includes(e.token)); assert.ok(!JSON.stringify(e.cacheStore).includes(e.props.SERVER_SECRET)); });
@@ -261,11 +261,85 @@ test('G3 couple e-mail (the one on a wedding) gets a couple token: can open its 
   const r = glogin(e, 'asha@gmail.com'); assert.ok(r.ok && r.role === 'couple'); assert.eq(e.post({ action: 'stats', token: r.token }).code, 'unauthorized'); assert.eq(e.post({ action: 'listEvents', token: r.token }).code, 'unauthorized');
   assert.ok(e.post({ action: 'gallery', eventId: A.event.eventId, token: r.token }).ok, 'own event'); assert.eq(e.post({ action: 'gallery', eventId: B.event.eventId, token: r.token }).code, 'unauthorized', 'someone else\'s event');
   const ce = e.post({ action: 'coupleEvents', token: r.token }); assert.ok(ce.ok && ce.events.length === 1 && ce.events[0].eventId === A.event.eventId); const s = JSON.stringify(ce); assert.ok(!s.includes('folderId') && !s.includes('galleryKey') && !s.includes(A.event.folderId)); });
-test('G4 unknown Google accounts, unverified e-mails, wrong client id, expired, forged and garbage tokens are all refused', () => { const e = bootG(); mkEvent(e, { coupleEmail: 'asha@gmail.com', coupleEmailConfirmed: true });
-  assert.eq(glogin(e, 'stranger@gmail.com').code, 'no_access'); assert.eq(glogin(e, 'asha@gmail.com', { email_verified: 'false' }).code, 'unauthorized'); assert.eq(glogin(e, 'asha@gmail.com', { aud: 'other.apps.googleusercontent.com' }).code, 'unauthorized');
+test('G4 new Google accounts are provisioned; unverified, wrong-client, expired, forged and garbage tokens are refused', () => { const e = bootG(); mkEvent(e, { coupleEmail: 'asha@gmail.com', coupleEmailConfirmed: true });
+  const stranger = glogin(e, 'stranger@gmail.com'); assert.ok(stranger.ok && stranger.role === 'admin');
+  assert.eq(e.sheetRows('Accounts').filter(r => r[0] === 'stranger@gmail.com').length, 1, 'workspace account created once');
+  assert.eq(glogin(e, 'asha@gmail.com', { email_verified: 'false' }).code, 'unauthorized'); assert.eq(glogin(e, 'asha@gmail.com', { aud: 'other.apps.googleusercontent.com' }).code, 'unauthorized');
   assert.eq(glogin(e, 'asha@gmail.com', { exp: 100 }).code, 'unauthorized'); assert.eq(glogin(e, 'asha@gmail.com', { iss: 'https://evil.example' }).code, 'unauthorized');
   const forged = e.mkIdToken('owner@gmail.com'); delete e.tokenInfo[forged]; assert.eq(e.post({ action: 'googleLogin', idToken: forged }).code, 'unauthorized', 'Google says it is not valid');
   ['', 'abc', 'a.b.c', 123, null, 'x'.repeat(5000)].forEach(t => assert.eq(e.post({ action: 'googleLogin', idToken: t }).code, 'unauthorized')); });
+test('G13 each Google account gets an idempotent private workspace and cannot access another account wedding', () => {
+  const e = bootG(), a = glogin(e, 'photo-a@gmail.com'), b = glogin(e, 'photo-b@gmail.com');
+  assert.ok(a.ok && a.role === 'admin' && b.ok && b.role === 'admin');
+  const aWorkspace = e.sheetRows('Accounts').find(r => r[0] === 'photo-a@gmail.com'), bWorkspace = e.sheetRows('Accounts').find(r => r[0] === 'photo-b@gmail.com');
+  assert.ok(aWorkspace && bWorkspace && aWorkspace[1] !== bWorkspace[1] && aWorkspace[2] !== bWorkspace[2]);
+  assert.eq(e.folders[aWorkspace[1]]._sharing, 'PRIVATE/NONE'); assert.eq(e.folders[bWorkspace[1]]._sharing, 'PRIVATE/NONE');
+  const create = (token, names) => e.post({ action: 'createEvent', token, title: 'Wedding', coupleNames: names, eventDate: '2026-12-20' });
+  const weddingA = create(a.token, 'A'), weddingB = create(b.token, 'B');
+  assert.ok(weddingA.ok && weddingB.ok);
+  assert.ok(e.folders[aWorkspace[1]]._children.includes(e.folders[weddingA.event.folderId]), 'wedding files live under account A workspace');
+  assert.ok(e.folders[bWorkspace[1]]._children.includes(e.folders[weddingB.event.folderId]), 'wedding files live under account B workspace');
+  assert.eq(e.post({ action: 'listEvents', token: a.token }).events.map(x => x.eventId), [weddingA.event.eventId]);
+  assert.eq(e.post({ action: 'stats', token: b.token }).totals.events, 1);
+  assert.eq(e.post({ action: 'updateEvent', token: a.token, eventId: weddingB.event.eventId, title: 'Stolen' }).code, 'event_not_found');
+  assert.eq(e.post({ action: 'gallery', token: b.token, eventId: weddingA.event.eventId }).code, 'unauthorized');
+  assert.eq(e.post({ action: 'emergencyStop', token: a.token }).code, 'forbidden');
+  assert.eq(e.props.EMERGENCY_STOP, 'false', 'tenant cannot change the global upload stop');
+  const again = glogin(e, 'photo-a@gmail.com');
+  assert.ok(again.ok && e.sheetRows('Accounts').filter(r => r[0] === 'photo-a@gmail.com').length === 1);
+  assert.eq(e.post({ action: 'listEvents', token: e.token }).events.length, 2, 'global owner retains access to all accounts');
+});
+test('G14 workspace creation is capped at 25 new accounts per day, while repeat sign-in is idempotent', () => {
+  const e = bootG(), emails = [];
+  for (let i = 0; i < e.ctx.MAX_NEW_WORKSPACES_PER_DAY; i++) {
+    const email = 'new' + i + '@gmail.com', r = e.ctx.ensureAccountWorkspace_(email);
+    assert.ok(r.ok, 'workspace ' + i + ' should be provisioned'); emails.push(email);
+  }
+  assert.eq(e.ctx.ensureAccountWorkspace_('over-limit@gmail.com').code, 'rate_limited');
+  assert.ok(e.ctx.ensureAccountWorkspace_(emails[0]).ok, 'existing workspace sign-in remains available');
+  assert.eq(rows(e, 'Accounts'), e.ctx.MAX_NEW_WORKSPACES_PER_DAY);
+});
+test('G15 account photo storage is capped at 1 GB and deleted photos release the quota', () => {
+  const e = bootG(), login = glogin(e, 'storage-owner@gmail.com');
+  const limit = e.ctx.ACCOUNT_STORAGE_LIMIT_BYTES;
+  const made = e.post({ action: 'createEvent', token: login.token, title: 'Wedding', coupleNames: 'A & B', eventDate: '2026-12-20' });
+  assert.ok(made.ok);
+  e.ctx.appendObj_('StorageReservations', { email: 'storage-owner@gmail.com', eventId: made.event.eventId, uploadId: 'pending-upload', bytes: limit - 800, createdAt: new Date().toISOString() });
+  const totalStorage = () => e.ctx.accountStorageUsed_('storage-owner@gmail.com') + e.ctx.accountStorageReserved_('storage-owner@gmail.com');
+  const first = uid(), second = uid(), ev = { event: made.event };
+  assert.ok(e.post({ action: 'reconcile', token: login.token, eventId: made.event.eventId }).ok);
+  assert.eq(totalStorage(), limit - 800, 'reconcile preserves active upload reservations');
+  assert.ok(up(e, ev, { uid: first }).ok);
+  assert.eq(totalStorage(), limit);
+  assert.eq(up(e, ev, { uid: second }).code, 'account_storage_full');
+  assert.ok(e.post({ action: 'deletePhoto', token: login.token, eventId: made.event.eventId, uploadId: first }).ok);
+  assert.eq(totalStorage(), limit - 800);
+  assert.ok(up(e, ev, { uid: second }).ok, 'space freed by delete is reusable');
+});
+test('G16 upload recovery consumes only its matching storage reservation', () => {
+  const e = bootG(), login = glogin(e, 'recovery-owner@gmail.com');
+  const made = e.post({ action: 'createEvent', token: login.token, title: 'Wedding', coupleNames: 'A & B', eventDate: '2026-12-20' });
+  assert.ok(made.ok);
+  const id = 'recovered-upload-1', eventId = made.event.eventId;
+  e.ctx.appendObj_('StorageReservations', { email: 'recovery-owner@gmail.com', eventId, uploadId: id, bytes: 800, createdAt: new Date().toISOString() });
+  const fileBytes = Array.from(jpeg(800), b => b > 127 ? b - 256 : b);
+  e.folders[made.event.folderId].createFile(e.ctx.Utilities.newBlob(fileBytes, 'image/jpeg', id + '.jpg'));
+  const recovered = up(e, { event: made.event }, { uid: id });
+  assert.ok(recovered.ok && recovered.repaired);
+  assert.eq(rows(e, 'Uploads'), 1);
+  assert.eq(e.sheetRows('StorageReservations').filter(r => r[0] === 'recovery-owner@gmail.com').length, 0);
+  assert.eq(e.ctx.accountStorageUsed_('recovery-owner@gmail.com'), 800);
+  assert.eq(e.ctx.accountStorageReserved_('recovery-owner@gmail.com'), 0);
+  const failedId = 'failed-write-upload', restore = e.breakSheet('Uploads');
+  assert.eq(up(e, { event: made.event }, { uid: failedId }).code, 'server_error');
+  restore();
+  assert.eq(e.ctx.accountStorageReserved_('recovery-owner@gmail.com'), 800, 'saved Drive file keeps its reservation after a failed sheet write');
+  const retry = up(e, { event: made.event }, { uid: failedId });
+  assert.ok(retry.ok && retry.repaired);
+  assert.eq(rows(e, 'Uploads'), 2);
+  assert.eq(e.ctx.accountStorageReserved_('recovery-owner@gmail.com'), 0);
+  assert.eq(e.ctx.accountStorageUsed_('recovery-owner@gmail.com'), 1600);
+});
 test('G5 garbage tokens never reach Google (no quota burn); real-looking ones are rate-limited', () => { const e = bootG(); const before = e.fetchLog.length;
   for (let i = 0; i < 50; i++) e.post({ action: 'googleLogin', idToken: 'junk' + i + '.' + 'a'.repeat(20) + '.' + 'b'.repeat(20) }); assert.eq(e.fetchLog.length, before, 'no Google calls for junk');
   let lim = 0; for (let i = 0; i < 80; i++) { const r = glogin(e, 'owner@gmail.com'); if (r.code === 'rate_limited') lim++; } assert.ok(lim >= 15 && e.fetchLog.length <= 61, 'limited: ' + lim + ' calls ' + e.fetchLog.length); });

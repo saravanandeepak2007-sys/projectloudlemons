@@ -12,6 +12,7 @@ function createEnv(opts = {}) {
   const mkFolder = name => { const f = { _id: nid('fo'), _name: name, _files: [], _viewers: [], _editors: [], _sharing: 'PRIVATE', _trashed: false, _children: [],
     getId() { return f._id; }, getName() { return f._name; }, getUrl() { return 'https://drive.google.com/drive/folders/' + f._id; },
     createFolder(n) { const c = mkFolder(n); f._children.push(c); return c; },
+    getFoldersByName(n) { return iter(f._children.filter(x => x._name === n && !x._trashed)); },
     createFile(b) { if (opts.failCreateFile && opts.failCreateFile()) throw new Error('Drive hiccup'); const x = { _id: nid('fi'), _blob: b, _name: b.getName(), getId() { return x._id; }, getName() { return x._name; }, getBlob() { return x._blob; }, getSize() { return x._blob.getBytes().length; }, setTrashed(t) { x._trashed = t; return x; } }; files[x._id] = x; f._files.push(x); return x; },
     getFilesByName(n) { return iter(f._files.filter(x => x._name === n && !x._trashed)); }, getFiles() { return iter(f._files.filter(x => !x._trashed)); },
     addViewer(e) { f._viewers.push(e); return f; }, getViewers() { return f._viewers.map(e => ({ getEmail: () => e })); },
@@ -24,7 +25,8 @@ function createEnv(opts = {}) {
   const mkSheet = name => { const s = { _rows: [], _text: false, getLastRow: () => s._rows.length, getMaxRows: () => 1000, setFrozenRows() {},
     appendRow(r) { s._rows.push(s._text ? r.map(String) : r.slice()); },
     getDataRange: () => ({ getValues: () => s._rows.map(r => r.slice()) }), deleteRow(n) { s._rows.splice(n - 1, 1); },
-    getRange: (r, c, nr, nc) => ({ setNumberFormat(f) { if (f === '@') s._text = true; }, setValues(v) { v.forEach((row, i) => { s._rows[r - 1 + i] = s._text ? row.map(String) : row.slice(); }); } }) }; return s; };
+    getRange: (r, c, nr, nc) => ({ getValues() { return Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => (s._rows[r - 1 + i] || [])[c - 1 + j] ?? '')); },
+      setNumberFormat(f) { if (f === '@') s._text = true; }, setValues(v) { v.forEach((row, i) => { s._rows[r - 1 + i] = s._text ? row.map(String) : row.slice(); }); } }) }; return s; };
   const SpreadsheetApp = { create: name => { const id = nid('ss'); const sh = { Sheet1: mkSheet('Sheet1') };
       sheetsBook[id] = { getId: () => id, getSheetByName: n => sh[n] || null, insertSheet: n => (sh[n] = mkSheet(n)), getSheets: () => Object.values(sh), deleteSheet: s => { for (const k in sh) if (sh[k] === s) delete sh[k]; }, _sh: sh }; return sheetsBook[id]; },
     openById: id => { if (!sheetsBook[id]) throw new Error('No sheet'); return sheetsBook[id]; } };

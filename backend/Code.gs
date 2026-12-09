@@ -26,18 +26,25 @@ function doPost(e) {
       case 'wish':   return wish_(b);
       case 'adminLogin': return adminLogin_(b.passphrase);
       case 'googleLogin': return googleLogin_(b);
-      case 'gallery': return gallery_(b, isAdmin_(b.token));              // gallery, galleryWishes and photo check the admin token, a couple token OR the gallery key themselves
-      case 'galleryWishes': return galleryWishes_(b, isAdmin_(b.token));
-      case 'photo': return photo_(b, isAdmin_(b.token));
+      case 'gallery': return gallery_(b, adminScope_(b.token));           // gallery, galleryWishes and photo check the account scope, couple token OR gallery key themselves
+      case 'galleryWishes': return galleryWishes_(b, adminScope_(b.token));
+      case 'photo': return photo_(b, adminScope_(b.token));
       case 'coupleEvents': return coupleEvents_(b);
       case 'logout': adminLogoutAny_(b.token); return json_({ ok: true });
     }
-    if (!isAdmin_(b.token)) return fail_('unauthorized', 'Please sign in again.');
+    var scope = adminScope_(b.token);
+    if (!scope) return fail_('unauthorized', 'Please sign in again.');
+    if ((b.action === 'emergencyStop' || b.action === 'resume') && scope !== '*') return fail_('forbidden', 'Only a global administrator can change the upload stop for all accounts.');
+    var eventActions = ['updateEvent', 'setStatus', 'deleteEvent', 'reissueGalleryKey', 'reconcile', 'deletePhoto', 'wishes', 'exportWishes'];
+    if (eventActions.indexOf(b.action) >= 0) {
+      var eventRow = (typeof b.eventId === 'string' && EVENT_ID_RE.test(b.eventId)) ? findEventRow_(b.eventId) : null;
+      if (!eventRow || eventRow.obj.status === 'deleted' || !adminOwnsEvent_(scope, eventRow.obj)) return fail_('event_not_found', REFUSALS.event_not_found);
+    }
     switch (b.action) {                                   // admin actions
       case 'adminLogout': adminLogout_(b.token); return json_({ ok: true });
-      case 'stats': return stats_();
-      case 'listEvents': return listEvents_();
-      case 'createEvent': return createEvent_(b);
+      case 'stats': return stats_(scope, adminIdentity_(b.token));
+      case 'listEvents': return listEvents_(scope);
+      case 'createEvent': return createEvent_(b, adminIdentity_(b.token));
       case 'updateEvent': return updateEvent_(b);
       case 'setStatus': return setStatus_(b);
       case 'deleteEvent': return deleteEvent_(b);

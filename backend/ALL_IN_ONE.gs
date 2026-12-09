@@ -9,6 +9,8 @@ var MAX_PHOTO_BYTES = 4 * 1024 * 1024;           // per photo, after phone compr
 var MAX_THUMB_BYTES = 120 * 1024;                // per thumbnail
 var MAX_REQUEST_CHARS = 7 * 1024 * 1024;         // whole request body
 var MAX_IMAGE_PIXELS = 64 * 1000 * 1000;         // width x height ceiling read from the JPEG header
+var ACCOUNT_STORAGE_LIMIT_BYTES = 1024 * 1024 * 1024;
+var MAX_NEW_WORKSPACES_PER_DAY = 25;
 var DEFAULT_UPLOAD_LIMIT = 150;
 var MAX_UPLOAD_LIMIT = 500;
 var MAX_WISHES_PER_EVENT = 2000;
@@ -33,11 +35,13 @@ var SESSION_MAX_WISHES = 5;                      // wishes one session ticket ma
 var EVENT_PHOTOS_PER_MIN = 120;                  // all guests together, per event, per minute
 var EVENT_WISHES_PER_MIN = 30;
 
-var EVENT_COLS  = ['eventId','title','coupleNames','eventDate','status','expiresAt','folderId','thumbsFolderId','uploadLimit','theme','coupleEmail','shared','galleryKeyHash','createdAt','updatedAt'];
+var EVENT_COLS  = ['eventId','title','coupleNames','eventDate','status','expiresAt','folderId','thumbsFolderId','uploadLimit','theme','coupleEmail','shared','galleryKeyHash','createdAt','updatedAt','ownerEmail'];
+var ACCOUNT_COLS = ['email','folderId','thumbsFolderId','createdAt','usedBytes'];
+var STORAGE_RESERVATION_COLS = ['email','eventId','uploadId','bytes','createdAt'];
 var UPLOAD_COLS = ['uploadId','eventId','fileId','thumbId','originalName','guestName','uploadedAt','bytes','status'];
 var WISH_COLS   = ['wishId','eventId','guestName','message','createdAt'];
 var LOG_COLS    = ['ts','actor','action','eventId','detail'];
-var TABS = { Events: EVENT_COLS, Uploads: UPLOAD_COLS, Wishes: WISH_COLS, ActivityLog: LOG_COLS };
+var TABS = { Events: EVENT_COLS, Accounts: ACCOUNT_COLS, StorageReservations: STORAGE_RESERVATION_COLS, Uploads: UPLOAD_COLS, Wishes: WISH_COLS, ActivityLog: LOG_COLS };
 
 function props_() { return PropertiesService.getScriptProperties(); }
 function cache_() { return CacheService.getScriptCache(); }
@@ -98,20 +102,31 @@ function adminLogin_(pass) {
     return fail_('unauthorized', 'Wrong passphrase.', false);
   }
   var token = randomHex_(48);
-  cache_().put('tok:' + sha256_(token), '1', TOKEN_TTL_SEC);        // only a hash of the token is kept server-side
+  cache_().put('tok:' + sha256_(token), '*', TOKEN_TTL_SEC);        // only a hash of the token is kept server-side
   log_('admin', 'login_ok', '', '');
   return json_({ ok: true, token: token, expiresInSec: TOKEN_TTL_SEC });
 }
-function isAdmin_(token) { return typeof token === 'string' && /^[a-f0-9]{48}$/.test(token) && cache_().get('tok:' + sha256_(token)) === '1'; }
+function adminScope_(token) {
+  if (typeof token !== 'string' || !/^[a-f0-9]{48}$/.test(token)) return '';
+  var scope = cache_().get('tok:' + sha256_(token)) || '';
+  return scope === '1' || scope === '*' || scope.indexOf('*:') === 0 ? '*' : scope;
+}
+function adminIdentity_(token) {
+  if (typeof token !== 'string' || !/^[a-f0-9]{48}$/.test(token)) return '';
+  var scope = cache_().get('tok:' + sha256_(token)) || '';
+  return scope.indexOf('*:') === 0 ? scope.slice(2) : (scope === '1' || scope === '*' ? '*' : scope);
+}
+function isAdmin_(token) { return !!adminScope_(token); }
+function adminOwnsEvent_(scope, ev) { return scope === '*' || (!!scope && normEmail_(ev.ownerEmail) === normEmail_(scope)); }
 function adminLogout_(token) { if (isAdmin_(token)) cache_().remove('tok:' + sha256_(token)); }
 
 /* ===== Auth.gs ===== */
-/** Auth.gs: "Sign in with Google" for the owner (admin) and for couples. No passwords are stored anywhere.
+/** Auth.gs: Google sign-in creates a private owner workspace for new accounts, or grants couple access where linked.
  *
  *  How it works: the page gets a Google ID token (a signed proof of who the person is) from Google's own sign-in button
  *  and sends it here. We ask Google to verify it (tokeninfo), check that it was made for OUR client id, and then hand back
- *  our own short-lived token:  role "admin" if the email is on the owner list, role "couple" if the email is the
- *  coupleEmail of at least one wedding. Anyone else is refused. The owner passphrase login still works as a fallback. */
+ *  our own short-lived token: global admin for configured owners, scoped admin for new accounts, or couple for linked
+ *  wedding emails. The owner passphrase login still works as a global-admin fallback. */
 
 var GOOGLE_ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
 var JWT_RE = /^[A-Za-z0-9_-]{10,2000}\.[A-Za-z0-9_-]{10,2000}\.[A-Za-z0-9_-]{10,2000}$/;
@@ -150,14 +165,19 @@ function eventsForEmail_(email) {
 function googleLogin_(b) {
   var v = verifyGoogleToken_(b.idToken);
   if (!v.ok) return fail_(v.code, v.msg, v.retryable);
+  var workspace = ensureAccountWorkspace_(v.email);
+  if (!workspace.ok) return fail_(workspace.code, workspace.error, workspace.retryable);
   var token;
   if (adminEmails_().indexOf(v.email) >= 0) {
-    token = randomHex_(48); cache_().put('tok:' + sha256_(token), '1', TOKEN_TTL_SEC); log_('admin', 'google_login_admin', '', v.email);
+    token = randomHex_(48); cache_().put('tok:' + sha256_(token), '*:' + v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_admin', '', v.email);
     return json_({ ok: true, role: 'admin', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
   }
-  if (!eventsForEmail_(v.email).length) { log_('system', 'google_login_refused', '', v.email); return fail_('no_access', 'This Google account is not linked to any wedding. Ask the photographer to add this exact Google email in the wedding Settings, then sign in again.', false); }
-  token = randomHex_(48); cache_().put('ctok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('couple', 'google_login_couple', '', v.email);
-  return json_({ ok: true, role: 'couple', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+  if (eventsForEmail_(v.email).length) {
+    token = randomHex_(48); cache_().put('ctok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('couple', 'google_login_couple', '', v.email);
+    return json_({ ok: true, role: 'couple', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+  }
+  token = randomHex_(48); cache_().put('tok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_workspace', '', v.email);
+  return json_({ ok: true, role: 'admin', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
 }
 /** The couple's e-mail for a valid couple token, otherwise '' */
 function coupleEmailOf_(token) { return (typeof token === 'string' && /^[a-f0-9]{48}$/.test(token)) ? (cache_().get('ctok:' + sha256_(token)) || '') : ''; }
@@ -215,6 +235,14 @@ function ensureDb_() {
   Object.keys(TABS).forEach(function (name) {
     var sh = ss.getSheetByName(name) || ss.insertSheet(name), cols = TABS[name];
     if (sh.getLastRow() < 1) sh.appendRow(cols);
+    else {
+      var header = sh.getRange(1, 1, 1, cols.length).getValues()[0], changed = false;
+      cols.forEach(function (col, i) {
+        if (!header[i]) { header[i] = col; changed = true; }
+        else if (header[i] !== col) throw new Error('Database column mismatch in ' + name + '.');
+      });
+      if (changed) sh.getRange(1, 1, 1, cols.length).setValues([header]);
+    }
     sh.setFrozenRows(1);
     sh.getRange(1, 1, sh.getMaxRows(), cols.length).setNumberFormat('@');
   });
@@ -232,7 +260,13 @@ function findEventRow_(eventId) {
   for (var i = 1; i < v.length; i++) if (String(v[i][0]) === eventId) return { row: i + 1, obj: rowObj_(EVENT_COLS, v[i]) };
   return null;
 }
+function findAccountRow_(email) {
+  var v = sheet_('Accounts').getDataRange().getValues(), normalized = String(email).trim().toLowerCase();
+  for (var i = 1; i < v.length; i++) if (String(v[i][0]).trim().toLowerCase() === normalized) return { row: i + 1, obj: rowObj_(ACCOUNT_COLS, v[i]) };
+  return null;
+}
 function writeEventRow_(row, o) { sheet_('Events').getRange(row, 1, 1, EVENT_COLS.length).setValues([objRow_(EVENT_COLS, o)]); cache_().remove('ev:' + o.eventId); }
+function writeAccountRow_(row, o) { sheet_('Accounts').getRange(row, 1, 1, ACCOUNT_COLS.length).setValues([objRow_(ACCOUNT_COLS, o)]); }
 function log_(actor, action, eventId, detail) {
   try { appendObj_('ActivityLog', { ts: new Date().toISOString(), actor: actor, action: action, eventId: eventId || '', detail: sheetSafe_(sanitizeText_(detail, 200)) }); } catch (e) {}
 }
@@ -252,9 +286,45 @@ function thumbsRoot_() {
   var f = masterFolder_().createFolder(THUMBS_FOLDER_NAME); p.setProperty('THUMBS_ROOT_ID', f.getId()); return f;
 }
 function makePrivate_(folder) { folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE); try { folder.setShareableByEditors(false); } catch (e) {} }
-function createEventFolders_(eventId, title) {
-  var orig = masterFolder_().createFolder(sanitizeText_(title, 60) + ' [' + eventId.slice(0, 6) + ']');
-  var th = thumbsRoot_().createFolder(eventId);
+function ensureAccountWorkspace_(email) {
+  email = String(email || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) return { ok: false, code: 'bad_request', error: 'A verified Google email is required for a workspace.' };
+  var lock = lockOrNull_(8000);
+  if (!lock) return { ok: false, code: 'busy', error: 'Workspace setup is busy. Please sign in again in a moment.', retryable: true };
+  try {
+    ensureDb_();
+    var row = findAccountRow_(email);
+    if (row) {
+      try {
+        DriveApp.getFolderById(row.obj.folderId);
+        DriveApp.getFolderById(row.obj.thumbsFolderId);
+        if (row.obj.usedBytes === '') {
+          row.obj.usedBytes = String(accountStorageUsedFromRows_(email));
+          writeAccountRow_(row.row, row.obj);
+        }
+        return { ok: true, folderId: row.obj.folderId, thumbsFolderId: row.obj.thumbsFolderId };
+      } catch (e) { log_('system', 'workspace_repair', '', email); }
+    }
+    if (!row && adminEmails_().indexOf(email) < 0) {
+      var today = new Date().toISOString().slice(0, 10), createdToday = readAll_('Accounts').filter(function (a) { return String(a.createdAt).slice(0, 10) === today; }).length;
+      if (createdToday >= MAX_NEW_WORKSPACES_PER_DAY) return { ok: false, code: 'rate_limited', error: 'Today\'s new workspace limit has been reached. Please try again tomorrow.', retryable: true };
+    }
+    var root = masterFolder_(), name = 'account-' + sha256_(email), folders = root.getFoldersByName(name);
+    var workspace = folders.hasNext() ? folders.next() : root.createFolder(name);
+    makePrivate_(workspace);
+    var thumbs = workspace.getFoldersByName(THUMBS_FOLDER_NAME), thumbFolder = thumbs.hasNext() ? thumbs.next() : workspace.createFolder(THUMBS_FOLDER_NAME);
+    makePrivate_(thumbFolder);
+    var account = { email: email, folderId: workspace.getId(), thumbsFolderId: thumbFolder.getId(), createdAt: row ? row.obj.createdAt : new Date().toISOString(),
+      usedBytes: row && row.obj.usedBytes !== '' ? row.obj.usedBytes : String(accountStorageUsedFromRows_(email)) };
+    if (row) writeAccountRow_(row.row, account); else appendObj_('Accounts', account);
+    return { ok: true, folderId: account.folderId, thumbsFolderId: account.thumbsFolderId };
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+function createEventFolders_(eventId, title, workspace) {
+  var parent = workspace ? DriveApp.getFolderById(workspace.folderId) : masterFolder_();
+  var thumbsParent = workspace ? DriveApp.getFolderById(workspace.thumbsFolderId) : thumbsRoot_();
+  var orig = parent.createFolder(sanitizeText_(title, 60) + ' [' + eventId.slice(0, 6) + ']');
+  var th = thumbsParent.createFolder(eventId);
   makePrivate_(orig); makePrivate_(th);
   return { folderId: orig.getId(), thumbsFolderId: th.getId() };
 }
@@ -324,10 +394,10 @@ function publicEvent_(eventId) {
   }
   return json_(body);
 }
-function adminView_(ev) { var c = {}; for (var k in ev) c[k] = ev[k]; delete c.galleryKeyHash; c.uploads = Number(props_().getProperty('cnt:' + ev.eventId) || 0); c.bytes = Number(props_().getProperty('bytes:' + ev.eventId) || 0); c.wishes = Number(props_().getProperty('wcnt:' + ev.eventId) || 0); return c; }
+function adminView_(ev) { var c = {}; for (var k in ev) c[k] = ev[k]; delete c.galleryKeyHash; delete c.ownerEmail; c.uploads = Number(props_().getProperty('cnt:' + ev.eventId) || 0); c.bytes = Number(props_().getProperty('bytes:' + ev.eventId) || 0); c.wishes = Number(props_().getProperty('wcnt:' + ev.eventId) || 0); return c; }
 function newGalleryKey_() { return randomHex_(GALLERY_KEY_HEX); }
 
-function createEvent_(b) {
+function createEvent_(b, ownerEmail) {
   var title = sanitizeText_(b.title, LIM.title), couple = sanitizeText_(b.coupleNames, LIM.couple);
   if (!title || !couple) return fail_('bad_request', 'Title and couple names are required.');
   if (!validDate_(b.eventDate)) return fail_('bad_request', 'Event date must be a real date like 2026-12-31.');
@@ -339,12 +409,18 @@ function createEvent_(b) {
   if (email && !EMAIL_RE.test(email)) return fail_('bad_request', 'Couple email is not valid.');
   if (email && b.coupleEmailConfirmed !== true) return fail_('bad_request', 'Confirm that the email is the couple\'s Google account.');
 
-  var eventId = randomHex_(20), folders = createEventFolders_(eventId, couple + ' - ' + title);
+  ownerEmail = ownerEmail || '*';
+  var workspace = null;
+  if (ownerEmail !== '*') {
+    workspace = ensureAccountWorkspace_(ownerEmail);
+    if (!workspace.ok) return fail_(workspace.code, workspace.error, workspace.retryable);
+  }
+  var eventId = randomHex_(20), folders = createEventFolders_(eventId, couple + ' - ' + title, workspace);
   var galleryKey = newGalleryKey_(), shared = false;
   if (email) shared = shareWithCouple_(folders.folderId, email);
   var ev = { eventId: eventId, title: title, coupleNames: couple, eventDate: b.eventDate, status: 'open', expiresAt: expires, folderId: folders.folderId,
     thumbsFolderId: folders.thumbsFolderId, uploadLimit: limit, theme: JSON.stringify(cleanTheme_(b.theme)), coupleEmail: sheetSafe_(email), shared: shared,
-    galleryKeyHash: sha256_(galleryKey), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    galleryKeyHash: sha256_(galleryKey), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ownerEmail: sheetSafe_(ownerEmail) };
   appendObj_('Events', ev); log_('admin', 'create_event', eventId, title);
   return json_({ ok: true, event: adminView_(parseEvent_(ev)), galleryKey: galleryKey, sharedWithCouple: shared });
 }
@@ -388,11 +464,20 @@ function deleteEvent_(b) {
   var r = (typeof b.eventId === 'string' && EVENT_ID_RE.test(b.eventId)) ? findEventRow_(b.eventId) : null;
   if (!r || r.obj.status === 'deleted') return fail_('event_not_found', REFUSALS.event_not_found);
   if (b.confirm !== r.obj.eventId) return fail_('confirm_required', 'Type the event id to confirm deletion.');
-  [r.obj.folderId, r.obj.thumbsFolderId].forEach(function (id) { try { DriveApp.getFolderById(id).setTrashed(true); } catch (e) {} });
-  r.obj.status = 'deleted'; r.obj.updatedAt = new Date().toISOString(); writeEventRow_(r.row, r.obj); log_('admin', 'delete_event', r.obj.eventId, '');
-  return json_({ ok: true });
+  var lock = lockOrNull_(10000); if (!lock) return fail_('busy', 'The server is busy. Try again in a moment.', true);
+  try {
+    r = findEventRow_(b.eventId);
+    if (!r || r.obj.status === 'deleted') return fail_('event_not_found', REFUSALS.event_not_found);
+    if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') refreshAccountStorageLocked_(r.obj.ownerEmail);
+    [r.obj.folderId, r.obj.thumbsFolderId].forEach(function (id) { try { DriveApp.getFolderById(id).setTrashed(true); } catch (e) {} });
+    var freed = readAll_('Uploads').filter(function (u) { return u.eventId === r.obj.eventId; }).reduce(function (sum, u) { return sum + (Number(u.bytes) || 0); }, 0);
+    r.obj.status = 'deleted'; r.obj.updatedAt = new Date().toISOString(); writeEventRow_(r.row, r.obj);
+    if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') changeAccountStorageLocked_(r.obj.ownerEmail, -freed);
+    log_('admin', 'delete_event', r.obj.eventId, '');
+    return json_({ ok: true });
+  } finally { try { lock.releaseLock(); } catch (e) {} }
 }
-function listEvents_() { return json_({ ok: true, events: readAll_('Events').filter(function (e) { return e.status !== 'deleted'; }).map(function (e) { return adminView_(parseEvent_(e)); }) }); }
+function listEvents_(adminScope) { return json_({ ok: true, events: readAll_('Events').filter(function (e) { return e.status !== 'deleted' && adminOwnsEvent_(adminScope, e); }).map(function (e) { return adminView_(parseEvent_(e)); }) }); }
 
 /* ===== Uploads.gs ===== */
 /** Uploads.gs: one photo per request. The folder always comes from OUR Events record, never from the guest.
@@ -442,6 +527,73 @@ function adjustCounter_(key, delta) {
 }
 function uploadRowExists_(eventId, uid) {
   return readAll_('Uploads').some(function (u) { return u.uploadId === uid && u.eventId === eventId; });
+}
+function accountStorageUsedFromRows_(email) {
+  var owned = {};
+  readAll_('Events').forEach(function (e) { if (e.status !== 'deleted' && normEmail_(e.ownerEmail) === normEmail_(email)) owned[e.eventId] = true; });
+  return readAll_('Uploads').reduce(function (sum, u) { return owned[u.eventId] ? sum + (Number(u.bytes) || 0) : sum; }, 0);
+}
+function accountStorageUsed_(email) {
+  return accountStorageUsedFromRows_(email);
+}
+function accountStorageReserved_(email) {
+  var pending = {};
+  readAll_('Uploads').forEach(function (u) { pending[u.eventId + ':' + u.uploadId] = true; });
+  return readAll_('StorageReservations').reduce(function (sum, r) {
+    return normEmail_(r.email) === normEmail_(email) && !pending[r.eventId + ':' + r.uploadId] ? sum + (Number(r.bytes) || 0) : sum;
+  }, 0);
+}
+function changeAccountStorageLocked_(email, delta) {
+  var row = findAccountRow_(email);
+  if (!row) throw new Error('Workspace account record is missing.');
+  var used = row.obj.usedBytes === '' ? accountStorageUsedFromRows_(email) : Number(row.obj.usedBytes) || 0;
+  row.obj.usedBytes = String(Math.max(0, used + delta));
+  writeAccountRow_(row.row, row.obj);
+}
+function findStorageReservation_(email, eventId, uid) {
+  var v = sheet_('StorageReservations').getDataRange().getValues(), normalized = normEmail_(email);
+  for (var i = 1; i < v.length; i++) {
+    if (normEmail_(String(v[i][0])) === normalized && String(v[i][1]) === eventId && String(v[i][2]) === uid)
+      return { row: i + 1, obj: rowObj_(STORAGE_RESERVATION_COLS, v[i]) };
+  }
+  return null;
+}
+function reserveAccountStorageLocked_(email, eventId, uid, bytes) {
+  if (findStorageReservation_(email, eventId, uid)) return;
+  appendObj_('StorageReservations', { email: email, eventId: eventId, uploadId: uid, bytes: bytes, createdAt: new Date().toISOString() });
+}
+function releaseAccountStorageLocked_(email, eventId, uid) {
+  var reservation = findStorageReservation_(email, eventId, uid);
+  if (reservation) sheet_('StorageReservations').deleteRow(reservation.row);
+}
+function storageReservationFileExists_(eventId, uid) {
+  var event = findEventRow_(eventId);
+  return !!(event && event.obj.status !== 'deleted' && fileByName_(DriveApp.getFolderById(event.obj.folderId), uid + '.jpg'));
+}
+function refreshAccountStorageLocked_(email) {
+  var row = findAccountRow_(email);
+  if (!row) throw new Error('Workspace account record is missing.');
+  var uploads = {};
+  readAll_('Uploads').forEach(function (u) { uploads[u.eventId + ':' + u.uploadId] = true; });
+  var reservations = sheet_('StorageReservations').getDataRange().getValues(), now = Date.now();
+  for (var i = reservations.length - 1; i >= 1; i--) {
+    if (normEmail_(String(reservations[i][0])) !== normEmail_(email)) continue;
+    var pending = uploads[String(reservations[i][1]) + ':' + String(reservations[i][2])];
+    var created = Date.parse(String(reservations[i][4] || ''));
+    var stale = !isFinite(created) || now - created > 10 * 60 * 1000;
+    if (pending || (stale && !storageReservationFileExists_(String(reservations[i][1]), String(reservations[i][2])))) sheet_('StorageReservations').deleteRow(i + 1);
+  }
+  var used = accountStorageUsedFromRows_(email);
+  row.obj.usedBytes = String(used);
+  writeAccountRow_(row.row, row.obj);
+  return used + accountStorageReserved_(email);
+}
+function adjustAccountReservation_(email, eventId, uid) {
+  var lock = lockOrNull_(5000); if (!lock) return false;
+  try {
+    releaseAccountStorageLocked_(email, eventId, uid);
+    return true;
+  } finally { try { lock.releaseLock(); } catch (e) {} }
 }
 function uploadRow_(ev, uid, fileId, thumbId, size, b, status) {
   return { uploadId: uid, eventId: ev.eventId, fileId: fileId, thumbId: thumbId || '', originalName: sheetSafe_(sanitizeText_(b.name, LIM.filename)),
@@ -494,12 +646,24 @@ function upload_(b) {
 function recoverUpload_(ev, uid, file, thumbBytes, b) {
   var lock = lockOrNull_(10000); if (!lock) return { fail: fail_('busy', 'The server is busy. Try again in a moment.', true) };
   try {
-    if (uploadRowExists_(ev.eventId, uid)) return { body: { ok: true, duplicate: true, uid: uid } };
-    var thumbId = '', tf = DriveApp.getFolderById(ev.thumbsFolderId), t0 = fileByName_(tf, uid + '.jpg');
-    if (t0) thumbId = t0.getId();
-    else if (thumbBytes) { try { thumbId = tf.createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
+    var accountEmail = ev.ownerEmail && ev.ownerEmail !== '*' ? ev.ownerEmail : '';
+    if (uploadRowExists_(ev.eventId, uid)) {
+      if (accountEmail) refreshAccountStorageLocked_(accountEmail);
+      return { body: { ok: true, duplicate: true, uid: uid } };
+    }
     var size = file.getSize();
-    appendObj_('Uploads', uploadRow_(ev, uid, file.getId(), thumbId, size, b, 'saved'));   // if this throws again, the client simply retries again
+    if (accountEmail) {
+      var total = refreshAccountStorageLocked_(accountEmail), reservation = findStorageReservation_(accountEmail, ev.eventId, uid);
+      if (total - (reservation ? Number(reservation.obj.bytes) || 0 : 0) + size > ACCOUNT_STORAGE_LIMIT_BYTES)
+        return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
+    }
+    try {
+      var thumbId = '', tf = DriveApp.getFolderById(ev.thumbsFolderId), t0 = fileByName_(tf, uid + '.jpg');
+      if (t0) thumbId = t0.getId();
+      else if (thumbBytes) { try { thumbId = tf.createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
+      appendObj_('Uploads', uploadRow_(ev, uid, file.getId(), thumbId, size, b, 'saved'));
+      if (accountEmail) refreshAccountStorageLocked_(accountEmail);
+    } catch (err) { throw err; }   // retry can repair the existing Drive file
     addToCounter_('cnt:' + ev.eventId, 1); addToCounter_('bytes:' + ev.eventId, size);
     log_('system', 'repaired_upload', ev.eventId, uid);
     return { body: { ok: true, duplicate: false, repaired: true, uid: uid } };
@@ -508,14 +672,18 @@ function recoverUpload_(ev, uid, file, thumbBytes, b) {
 
 /** A brand-new photo: reserve a slot (limit + rate checks), write Drive, then the database row. */
 function newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder) {
-  var cntKey = 'cnt:' + ev.eventId, cache = cache_(), props = props_();
+  var cntKey = 'cnt:' + ev.eventId, cache = cache_(), props = props_(), accountEmail = ev.ownerEmail && ev.ownerEmail !== '*' ? ev.ownerEmail : '';
   var lock = lockOrNull_(8000); if (!lock) return { fail: fail_('busy', 'The server is busy. Try again in a moment.', true) };
   try {
     if (Number(props.getProperty(cntKey) || 0) >= ev.uploadLimit) return { fail: fail_('event_full', 'This event has reached its photo limit.') };
+    if (accountEmail && refreshAccountStorageLocked_(accountEmail) + bytes.length > ACCOUNT_STORAGE_LIMIT_BYTES)
+      return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
     var minKey = 'rl:p:' + ev.eventId + ':' + minuteBucket_(), sKey = 'ss:' + sess.id + ':p';
     if (Number(cache.get(minKey) || 0) >= EVENT_PHOTOS_PER_MIN) return { fail: fail_('rate_limited', REFUSALS.rate_limited, true) };
     if (Number(cache.get(sKey) || 0) >= SESSION_MAX_PHOTOS) return { fail: fail_('session_limit', REFUSALS.session_limit, false) };
-    addToCounter_(cntKey, 1);                                           // reserve a slot
+    if (accountEmail) reserveAccountStorageLocked_(accountEmail, ev.eventId, uid, bytes.length);
+    try { addToCounter_(cntKey, 1); }                                   // reserve a slot
+    catch (err) { if (accountEmail) releaseAccountStorageLocked_(accountEmail, ev.eventId, uid); throw err; }
   } finally { lock.releaseLock(); }
   try {
     var file = folder.createFile(Utilities.newBlob(bytes, 'image/jpeg', uid + '.jpg'));
@@ -528,6 +696,7 @@ function newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder) {
   } catch (err) {
     // The file may already be in Drive. We KEEP it: the phone's retry finds it and repairs the missing row.
     adjustCounter_(cntKey, -1);                                         // give the slot back; the repair takes it again
+    if (accountEmail && !file) adjustAccountReservation_(accountEmail, ev.eventId, uid);
     throw err;
   }
 }
@@ -576,11 +745,13 @@ function wish_(b) {
 
 function csvCell_(s) { s = sheetSafe_(String(s == null ? '' : s)); return '"' + s.replace(/"/g, '""') + '"'; }
 
-function stats_() {
-  var evs = readAll_('Events').filter(function (e) { return e.status !== 'deleted'; }), used = null, limit = null;
-  try { used = DriveApp.getStorageUsed(); limit = DriveApp.getStorageLimit(); } catch (e) {}
+function stats_(adminScope, adminIdentity) {
+  var evs = readAll_('Events').filter(function (e) { return e.status !== 'deleted' && adminOwnsEvent_(adminScope, e); }), used = null, limit = null;
+  var workspaceStorage = null;
+  if (adminScope === '*') { try { used = DriveApp.getStorageUsed(); limit = DriveApp.getStorageLimit(); } catch (e) {} }
+  if (adminIdentity && adminIdentity !== '*') workspaceStorage = { usedBytes: accountStorageUsed_(adminIdentity) + accountStorageReserved_(adminIdentity), limitBytes: ACCOUNT_STORAGE_LIMIT_BYTES };
   var list = evs.map(function (e) { return adminView_(parseEvent_(e)); });
-  return json_({ ok: true, drive: { usedBytes: used, limitBytes: limit }, uploadsEnabled: !uploadsPaused_(), version: APP_VERSION,
+  return json_({ ok: true, drive: { usedBytes: used, limitBytes: limit }, workspaceStorage: workspaceStorage, uploadsEnabled: !uploadsPaused_(), isGlobalAdmin: adminScope === '*', version: APP_VERSION,
     totals: { events: list.length, uploads: list.reduce(function (a, e) { return a + e.uploads; }, 0), wishes: list.reduce(function (a, e) { return a + e.wishes; }, 0), bytes: list.reduce(function (a, e) { return a + e.bytes; }, 0) }, events: list });
 }
 function wishesFor_(eventId) {
@@ -599,15 +770,15 @@ function galleryKeyOk_(ev, key) { return typeof key === 'string' && GALLERY_KEY_
 /** Thumbnail page. Allowed for the admin token OR for the event's 128-bit gallery key. Page numbers start at 1.
  *  Wrong keys are slowed down per event (never blocked, so the couple can always get in with the right key). */
 /** Shared by gallery, galleryWishes and photo: returns { ev } or { fail }. Allowed: the admin token, the signed-in couple of THIS event, or the gallery key. */
-function galleryAuth_(b, adminOk) {
+function galleryAuth_(b, adminScope) {
   var ev = (typeof b.eventId === 'string' && EVENT_ID_RE.test(b.eventId)) ? getEvent_(b.eventId) : null;
   if (!ev || ev.status === 'deleted') return { fail: fail_('event_not_found', REFUSALS.event_not_found) };
-  if (adminOk || coupleOwns_(b.token, ev) || galleryKeyOk_(ev, b.galleryKey)) return { ev: ev };
+  if (adminOwnsEvent_(adminScope, ev) || coupleOwns_(b.token, ev) || galleryKeyOk_(ev, b.galleryKey)) return { ev: ev };
   if (typeof b.galleryKey === 'string' && b.galleryKey) guessPenalty_('gf:' + ev.eventId);          // only key guesses are slowed; an expired sign-in is not a guess
   return { fail: fail_('unauthorized', 'This link is not valid.') };
 }
-function gallery_(b, adminOk) {
-  var a = galleryAuth_(b, adminOk); if (a.fail) return a.fail; var ev = a.ev;
+function gallery_(b, adminScope) {
+  var a = galleryAuth_(b, adminScope); if (a.fail) return a.fail; var ev = a.ev;
   var all = readAll_('Uploads').filter(function (u) { return u.eventId === ev.eventId; }).reverse();
   var page = Math.max(1, Math.floor(Number(b.page)) || 1), start = (page - 1) * GALLERY_PAGE_SIZE, slice = all.slice(start, start + GALLERY_PAGE_SIZE);
   var items = slice.map(function (u) {
@@ -620,14 +791,14 @@ function gallery_(b, adminOk) {
     event: { title: ev.title, coupleNames: ev.coupleNames, eventDate: ev.eventDate, theme: ev.theme, folderUrl: 'https://drive.google.com/drive/folders/' + ev.folderId } });
 }
 
-function galleryWishes_(b, adminOk) {
-  var a = galleryAuth_(b, adminOk); if (a.fail) return a.fail;
+function galleryWishes_(b, adminScope) {
+  var a = galleryAuth_(b, adminScope); if (a.fail) return a.fail;
   return json_({ ok: true, wishes: wishesFor_(a.ev.eventId).reverse().map(function (w) { return { guestName: w.guestName, message: w.message, createdAt: w.createdAt }; }) });
 }
 
 /** One original photo as base64 (<= 4 MB), so the couple can see it large and download it without a Google sign-in. */
-function photo_(b, adminOk) {
-  var a = galleryAuth_(b, adminOk); if (a.fail) return a.fail;
+function photo_(b, adminScope) {
+  var a = galleryAuth_(b, adminScope); if (a.fail) return a.fail;
   var uid = String(b.uploadId || ''); if (!UID_RE.test(uid)) return fail_('bad_request', 'Bad photo id.');
   var row = readAll_('Uploads').filter(function (u) { return u.uploadId === uid && u.eventId === a.ev.eventId; })[0];
   if (!row) return fail_('not_found', 'Photo not found.');
@@ -646,9 +817,11 @@ function deletePhoto_(b) {
     var v = sheet_('Uploads').getDataRange().getValues(), at = -1, row = null;
     for (var i = 1; i < v.length; i++) if (String(v[i][0]) === uid && String(v[i][1]) === r.obj.eventId) { at = i + 1; row = rowObj_(UPLOAD_COLS, v[i]); break; }
     if (!row) return fail_('not_found', 'Photo not found.');
+    if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') refreshAccountStorageLocked_(r.obj.ownerEmail);
     [row.fileId, row.thumbId].forEach(function (id) { if (id) { try { DriveApp.getFileById(id).setTrashed(true); } catch (e) {} } });
     sheet_('Uploads').deleteRow(at);
     addToCounter_('cnt:' + r.obj.eventId, -1); addToCounter_('bytes:' + r.obj.eventId, -(Number(row.bytes) || 0));
+    if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') changeAccountStorageLocked_(r.obj.ownerEmail, -(Number(row.bytes) || 0));
     cache_().remove('u:' + r.obj.eventId + ':' + uid);
     log_('admin', 'delete_photo', r.obj.eventId, uid);
     return json_({ ok: true });
@@ -675,6 +848,9 @@ function reconcile_(b) {
     var wishes = readAll_('Wishes').filter(function (w) { return w.eventId === id; }).length;
     var bytes = rows.reduce(function (a, u) { return a + (Number(u.bytes) || 0); }, 0);
     props_().setProperty('cnt:' + id, String(rows.length)); props_().setProperty('bytes:' + id, String(bytes)); props_().setProperty('wcnt:' + id, String(wishes));
+    if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') {
+      refreshAccountStorageLocked_(r.obj.ownerEmail);
+    }
     log_('admin', 'reconcile', id, 'adopted ' + adopted);
     return json_({ ok: true, adopted: adopted, uploads: rows.length, wishes: wishes, bytes: bytes });
   } finally { try { lock.releaseLock(); } catch (e) {} }
@@ -709,18 +885,25 @@ function doPost(e) {
       case 'wish':   return wish_(b);
       case 'adminLogin': return adminLogin_(b.passphrase);
       case 'googleLogin': return googleLogin_(b);
-      case 'gallery': return gallery_(b, isAdmin_(b.token));              // gallery, galleryWishes and photo check the admin token, a couple token OR the gallery key themselves
-      case 'galleryWishes': return galleryWishes_(b, isAdmin_(b.token));
-      case 'photo': return photo_(b, isAdmin_(b.token));
+      case 'gallery': return gallery_(b, adminScope_(b.token));           // gallery, galleryWishes and photo check the account scope, couple token OR gallery key themselves
+      case 'galleryWishes': return galleryWishes_(b, adminScope_(b.token));
+      case 'photo': return photo_(b, adminScope_(b.token));
       case 'coupleEvents': return coupleEvents_(b);
       case 'logout': adminLogoutAny_(b.token); return json_({ ok: true });
     }
-    if (!isAdmin_(b.token)) return fail_('unauthorized', 'Please sign in again.');
+    var scope = adminScope_(b.token);
+    if (!scope) return fail_('unauthorized', 'Please sign in again.');
+    if ((b.action === 'emergencyStop' || b.action === 'resume') && scope !== '*') return fail_('forbidden', 'Only a global administrator can change the upload stop for all accounts.');
+    var eventActions = ['updateEvent', 'setStatus', 'deleteEvent', 'reissueGalleryKey', 'reconcile', 'deletePhoto', 'wishes', 'exportWishes'];
+    if (eventActions.indexOf(b.action) >= 0) {
+      var eventRow = (typeof b.eventId === 'string' && EVENT_ID_RE.test(b.eventId)) ? findEventRow_(b.eventId) : null;
+      if (!eventRow || eventRow.obj.status === 'deleted' || !adminOwnsEvent_(scope, eventRow.obj)) return fail_('event_not_found', REFUSALS.event_not_found);
+    }
     switch (b.action) {                                   // admin actions
       case 'adminLogout': adminLogout_(b.token); return json_({ ok: true });
-      case 'stats': return stats_();
-      case 'listEvents': return listEvents_();
-      case 'createEvent': return createEvent_(b);
+      case 'stats': return stats_(scope, adminIdentity_(b.token));
+      case 'listEvents': return listEvents_(scope);
+      case 'createEvent': return createEvent_(b, adminIdentity_(b.token));
       case 'updateEvent': return updateEvent_(b);
       case 'setStatus': return setStatus_(b);
       case 'deleteEvent': return deleteEvent_(b);

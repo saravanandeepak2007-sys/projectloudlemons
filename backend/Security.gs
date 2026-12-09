@@ -53,9 +53,20 @@ function adminLogin_(pass) {
     return fail_('unauthorized', 'Wrong passphrase.', false);
   }
   var token = randomHex_(48);
-  cache_().put('tok:' + sha256_(token), '1', TOKEN_TTL_SEC);        // only a hash of the token is kept server-side
+  cache_().put('tok:' + sha256_(token), '*', TOKEN_TTL_SEC);        // only a hash of the token is kept server-side
   log_('admin', 'login_ok', '', '');
   return json_({ ok: true, token: token, expiresInSec: TOKEN_TTL_SEC });
 }
-function isAdmin_(token) { return typeof token === 'string' && /^[a-f0-9]{48}$/.test(token) && cache_().get('tok:' + sha256_(token)) === '1'; }
+function adminScope_(token) {
+  if (typeof token !== 'string' || !/^[a-f0-9]{48}$/.test(token)) return '';
+  var scope = cache_().get('tok:' + sha256_(token)) || '';
+  return scope === '1' || scope === '*' || scope.indexOf('*:') === 0 ? '*' : scope;
+}
+function adminIdentity_(token) {
+  if (typeof token !== 'string' || !/^[a-f0-9]{48}$/.test(token)) return '';
+  var scope = cache_().get('tok:' + sha256_(token)) || '';
+  return scope.indexOf('*:') === 0 ? scope.slice(2) : (scope === '1' || scope === '*' ? '*' : scope);
+}
+function isAdmin_(token) { return !!adminScope_(token); }
+function adminOwnsEvent_(scope, ev) { return scope === '*' || (!!scope && normEmail_(ev.ownerEmail) === normEmail_(scope)); }
 function adminLogout_(token) { if (isAdmin_(token)) cache_().remove('tok:' + sha256_(token)); }

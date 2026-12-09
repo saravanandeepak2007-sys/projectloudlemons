@@ -8,6 +8,8 @@ var MAX_PHOTO_BYTES = 4 * 1024 * 1024;           // per photo, after phone compr
 var MAX_THUMB_BYTES = 120 * 1024;                // per thumbnail
 var MAX_REQUEST_CHARS = 7 * 1024 * 1024;         // whole request body
 var MAX_IMAGE_PIXELS = 64 * 1000 * 1000;         // width x height ceiling read from the JPEG header
+var ACCOUNT_STORAGE_LIMIT_BYTES = 1024 * 1024 * 1024;
+var MAX_NEW_WORKSPACES_PER_DAY = 25;
 var DEFAULT_UPLOAD_LIMIT = 150;
 var MAX_UPLOAD_LIMIT = 500;
 var MAX_WISHES_PER_EVENT = 2000;
@@ -32,11 +34,13 @@ var SESSION_MAX_WISHES = 5;                      // wishes one session ticket ma
 var EVENT_PHOTOS_PER_MIN = 120;                  // all guests together, per event, per minute
 var EVENT_WISHES_PER_MIN = 30;
 
-var EVENT_COLS  = ['eventId','title','coupleNames','eventDate','status','expiresAt','folderId','thumbsFolderId','uploadLimit','theme','coupleEmail','shared','galleryKeyHash','createdAt','updatedAt'];
+var EVENT_COLS  = ['eventId','title','coupleNames','eventDate','status','expiresAt','folderId','thumbsFolderId','uploadLimit','theme','coupleEmail','shared','galleryKeyHash','createdAt','updatedAt','ownerEmail'];
+var ACCOUNT_COLS = ['email','folderId','thumbsFolderId','createdAt','usedBytes'];
+var STORAGE_RESERVATION_COLS = ['email','eventId','uploadId','bytes','createdAt'];
 var UPLOAD_COLS = ['uploadId','eventId','fileId','thumbId','originalName','guestName','uploadedAt','bytes','status'];
 var WISH_COLS   = ['wishId','eventId','guestName','message','createdAt'];
 var LOG_COLS    = ['ts','actor','action','eventId','detail'];
-var TABS = { Events: EVENT_COLS, Uploads: UPLOAD_COLS, Wishes: WISH_COLS, ActivityLog: LOG_COLS };
+var TABS = { Events: EVENT_COLS, Accounts: ACCOUNT_COLS, StorageReservations: STORAGE_RESERVATION_COLS, Uploads: UPLOAD_COLS, Wishes: WISH_COLS, ActivityLog: LOG_COLS };
 
 function props_() { return PropertiesService.getScriptProperties(); }
 function cache_() { return CacheService.getScriptCache(); }

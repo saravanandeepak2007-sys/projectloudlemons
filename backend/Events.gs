@@ -56,10 +56,10 @@ function publicEvent_(eventId) {
   }
   return json_(body);
 }
-function adminView_(ev) { var c = {}; for (var k in ev) c[k] = ev[k]; delete c.galleryKeyHash; c.uploads = Number(props_().getProperty('cnt:' + ev.eventId) || 0); c.bytes = Number(props_().getProperty('bytes:' + ev.eventId) || 0); c.wishes = Number(props_().getProperty('wcnt:' + ev.eventId) || 0); return c; }
+function adminView_(ev) { var c = {}; for (var k in ev) c[k] = ev[k]; delete c.galleryKeyHash; delete c.ownerEmail; c.uploads = Number(props_().getProperty('cnt:' + ev.eventId) || 0); c.bytes = Number(props_().getProperty('bytes:' + ev.eventId) || 0); c.wishes = Number(props_().getProperty('wcnt:' + ev.eventId) || 0); return c; }
 function newGalleryKey_() { return randomHex_(GALLERY_KEY_HEX); }
 
-function createEvent_(b) {
+function createEvent_(b, ownerEmail) {
   var title = sanitizeText_(b.title, LIM.title), couple = sanitizeText_(b.coupleNames, LIM.couple);
   if (!title || !couple) return fail_('bad_request', 'Title and couple names are required.');
   if (!validDate_(b.eventDate)) return fail_('bad_request', 'Event date must be a real date like 2026-12-31.');
@@ -71,12 +71,18 @@ function createEvent_(b) {
   if (email && !EMAIL_RE.test(email)) return fail_('bad_request', 'Couple email is not valid.');
   if (email && b.coupleEmailConfirmed !== true) return fail_('bad_request', 'Confirm that the email is the couple\'s Google account.');
 
-  var eventId = randomHex_(20), folders = createEventFolders_(eventId, couple + ' - ' + title);
+  ownerEmail = ownerEmail || '*';
+  var workspace = null;
+  if (ownerEmail !== '*') {
+    workspace = ensureAccountWorkspace_(ownerEmail);
+    if (!workspace.ok) return fail_(workspace.code, workspace.error, workspace.retryable);
+  }
+  var eventId = randomHex_(20), folders = createEventFolders_(eventId, couple + ' - ' + title, workspace);
   var galleryKey = newGalleryKey_(), shared = false;
   if (email) shared = shareWithCouple_(folders.folderId, email);
   var ev = { eventId: eventId, title: title, coupleNames: couple, eventDate: b.eventDate, status: 'open', expiresAt: expires, folderId: folders.folderId,
     thumbsFolderId: folders.thumbsFolderId, uploadLimit: limit, theme: JSON.stringify(cleanTheme_(b.theme)), coupleEmail: sheetSafe_(email), shared: shared,
-    galleryKeyHash: sha256_(galleryKey), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    galleryKeyHash: sha256_(galleryKey), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ownerEmail: sheetSafe_(ownerEmail) };
   appendObj_('Events', ev); log_('admin', 'create_event', eventId, title);
   return json_({ ok: true, event: adminView_(parseEvent_(ev)), galleryKey: galleryKey, sharedWithCouple: shared });
 }
@@ -120,8 +126,17 @@ function deleteEvent_(b) {
   var r = (typeof b.eventId === 'string' && EVENT_ID_RE.test(b.eventId)) ? findEventRow_(b.eventId) : null;
   if (!r || r.obj.status === 'deleted') return fail_('event_not_found', REFUSALS.event_not_found);
   if (b.confirm !== r.obj.eventId) return fail_('confirm_required', 'Type the event id to confirm deletion.');
-  [r.obj.folderId, r.obj.thumbsFolderId].forEach(function (id) { try { DriveApp.getFolderById(id).setTrashed(true); } catch (e) {} });
-  r.obj.status = 'deleted'; r.obj.updatedAt = new Date().toISOString(); writeEventRow_(r.row, r.obj); log_('admin', 'delete_event', r.obj.eventId, '');
-  return json_({ ok: true });
+  var lock = lockOrNull_(10000); if (!lock) return fail_('busy', 'The server is busy. Try again in a moment.', true);
+  try {
+    r = findEventRow_(b.eventId);
+    if (!r || r.obj.status === 'deleted') return fail_('event_not_found', REFUSALS.event_not_found);
+    if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') refreshAccountStorageLocked_(r.obj.ownerEmail);
+    [r.obj.folderId, r.obj.thumbsFolderId].forEach(function (id) { try { DriveApp.getFolderById(id).setTrashed(true); } catch (e) {} });
+    var freed = readAll_('Uploads').filter(function (u) { return u.eventId === r.obj.eventId; }).reduce(function (sum, u) { return sum + (Number(u.bytes) || 0); }, 0);
+    r.obj.status = 'deleted'; r.obj.updatedAt = new Date().toISOString(); writeEventRow_(r.row, r.obj);
+    if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') changeAccountStorageLocked_(r.obj.ownerEmail, -freed);
+    log_('admin', 'delete_event', r.obj.eventId, '');
+    return json_({ ok: true });
+  } finally { try { lock.releaseLock(); } catch (e) {} }
 }
-function listEvents_() { return json_({ ok: true, events: readAll_('Events').filter(function (e) { return e.status !== 'deleted'; }).map(function (e) { return adminView_(parseEvent_(e)); }) }); }
+function listEvents_(adminScope) { return json_({ ok: true, events: readAll_('Events').filter(function (e) { return e.status !== 'deleted' && adminOwnsEvent_(adminScope, e); }).map(function (e) { return adminView_(parseEvent_(e)); }) }); }

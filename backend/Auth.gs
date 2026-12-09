@@ -1,9 +1,9 @@
-/** Auth.gs: "Sign in with Google" for the owner (admin) and for couples. No passwords are stored anywhere.
+/** Auth.gs: Google sign-in creates a private owner workspace for new accounts, or grants couple access where linked.
  *
  *  How it works: the page gets a Google ID token (a signed proof of who the person is) from Google's own sign-in button
  *  and sends it here. We ask Google to verify it (tokeninfo), check that it was made for OUR client id, and then hand back
- *  our own short-lived token:  role "admin" if the email is on the owner list, role "couple" if the email is the
- *  coupleEmail of at least one wedding. Anyone else is refused. The owner passphrase login still works as a fallback. */
+ *  our own short-lived token: global admin for configured owners, scoped admin for new accounts, or couple for linked
+ *  wedding emails. The owner passphrase login still works as a global-admin fallback. */
 
 var GOOGLE_ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
 var JWT_RE = /^[A-Za-z0-9_-]{10,2000}\.[A-Za-z0-9_-]{10,2000}\.[A-Za-z0-9_-]{10,2000}$/;
@@ -42,14 +42,19 @@ function eventsForEmail_(email) {
 function googleLogin_(b) {
   var v = verifyGoogleToken_(b.idToken);
   if (!v.ok) return fail_(v.code, v.msg, v.retryable);
+  var workspace = ensureAccountWorkspace_(v.email);
+  if (!workspace.ok) return fail_(workspace.code, workspace.error, workspace.retryable);
   var token;
   if (adminEmails_().indexOf(v.email) >= 0) {
-    token = randomHex_(48); cache_().put('tok:' + sha256_(token), '1', TOKEN_TTL_SEC); log_('admin', 'google_login_admin', '', v.email);
+    token = randomHex_(48); cache_().put('tok:' + sha256_(token), '*:' + v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_admin', '', v.email);
     return json_({ ok: true, role: 'admin', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
   }
-  if (!eventsForEmail_(v.email).length) { log_('system', 'google_login_refused', '', v.email); return fail_('no_access', 'This Google account is not linked to any wedding. Ask the photographer to add this exact Google email in the wedding Settings, then sign in again.', false); }
-  token = randomHex_(48); cache_().put('ctok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('couple', 'google_login_couple', '', v.email);
-  return json_({ ok: true, role: 'couple', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+  if (eventsForEmail_(v.email).length) {
+    token = randomHex_(48); cache_().put('ctok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('couple', 'google_login_couple', '', v.email);
+    return json_({ ok: true, role: 'couple', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+  }
+  token = randomHex_(48); cache_().put('tok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_workspace', '', v.email);
+  return json_({ ok: true, role: 'admin', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
 }
 /** The couple's e-mail for a valid couple token, otherwise '' */
 function coupleEmailOf_(token) { return (typeof token === 'string' && /^[a-f0-9]{48}$/.test(token)) ? (cache_().get('ctok:' + sha256_(token)) || '') : ''; }

@@ -32,6 +32,6 @@ export async function getConfig(): Promise<Res<{ googleClientId: string; version
 
 /* ---------- typed shapes of what the backend sends ---------- */
 export interface EventAdmin { eventId: string; title: string; coupleNames: string; eventDate: string; status: 'open' | 'closed' | 'archived'; expiresAt: string; uploadLimit: number; theme: any; coupleEmail: string; shared: boolean; createdAt: string; uploads: number; bytes: number; wishes: number }
-export interface Stats { drive: { usedBytes: number | null; limitBytes: number | null }; uploadsEnabled: boolean; version: string; totals: { events: number; uploads: number; wishes: number; bytes: number }; events: EventAdmin[] }
+export interface Stats { drive: { usedBytes: number | null; limitBytes: number | null }; workspaceStorage: { usedBytes: number; limitBytes: number } | null; uploadsEnabled: boolean; isGlobalAdmin: boolean; version: string; totals: { events: number; uploads: number; wishes: number; bytes: number }; events: EventAdmin[] }
 export interface GalleryItem { uploadId: string; name: string; guestName: string; uploadedAt: string; bytes: number; thumb: string }
 export interface Wish { guestName: string; message: string; createdAt: string; wishId?: string }

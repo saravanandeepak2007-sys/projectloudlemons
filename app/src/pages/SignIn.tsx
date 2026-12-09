@@ -57,14 +57,14 @@ export function SignIn() {
           <div className="absolute -right-10 -top-10 h-44 w-44 rounded-full bg-pink" /><div className="absolute -bottom-12 -left-8 h-40 w-40 rotate-12 rounded-[28px] border-[1.5px] border-ink bg-paper" />
           <div className="relative">
             <h1 className="display text-4xl">Welcome back.</h1>
-            <p className="mt-3 max-w-xs text-ink-2">Photographers manage weddings here. Couples open their private gallery, read the wishes and download every photo.</p>
-            <ul className="mt-6 space-y-2 text-sm font-semibold">{['No password to remember or lose', 'Google checks who you are', 'Only the account named on the wedding can open it'].map((t) => <li key={t} className="flex items-center gap-2"><Icon name="check_circle" fill className="text-ink" size={18} />{t}</li>)}</ul>
+            <p className="mt-3 max-w-xs text-ink-2">Photographers manage weddings here. Google sign-in creates a private workspace in the service&rsquo;s Drive for your account.</p>
+            <ul className="mt-6 space-y-2 text-sm font-semibold">{['No password to remember or lose', 'Google checks who you are', 'Your weddings are private to your account'].map((t) => <li key={t} className="flex items-center gap-2"><Icon name="check_circle" fill className="text-ink" size={18} />{t}</li>)}</ul>
           </div>
         </div>
         <div className="p-6 sm:p-8">
           <h2 className="display text-3xl md:hidden">Sign in</h2>
           <h2 className="display hidden text-3xl md:block">Sign in</h2>
-          <p className="mt-2 text-sm text-muted">Use the Google account the photographer registered for your wedding (couples) or the owner account (photographers).</p>
+          <p className="mt-2 text-sm text-muted">Sign in with Google to open weddings linked to your email or automatically create your private photographer workspace.</p>
           <div className="mt-6 space-y-4">
             {state === 'loading' && <Spinner label="Getting sign-in ready..." />}
             {state === 'ready' && <div className="flex min-h-[44px] justify-center"><div ref={btn} data-testid="google-button" /></div>}

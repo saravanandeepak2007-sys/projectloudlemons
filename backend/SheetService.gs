@@ -7,6 +7,14 @@ function ensureDb_() {
   Object.keys(TABS).forEach(function (name) {
     var sh = ss.getSheetByName(name) || ss.insertSheet(name), cols = TABS[name];
     if (sh.getLastRow() < 1) sh.appendRow(cols);
+    else {
+      var header = sh.getRange(1, 1, 1, cols.length).getValues()[0], changed = false;
+      cols.forEach(function (col, i) {
+        if (!header[i]) { header[i] = col; changed = true; }
+        else if (header[i] !== col) throw new Error('Database column mismatch in ' + name + '.');
+      });
+      if (changed) sh.getRange(1, 1, 1, cols.length).setValues([header]);
+    }
     sh.setFrozenRows(1);
     sh.getRange(1, 1, sh.getMaxRows(), cols.length).setNumberFormat('@');
   });
@@ -24,7 +32,13 @@ function findEventRow_(eventId) {
   for (var i = 1; i < v.length; i++) if (String(v[i][0]) === eventId) return { row: i + 1, obj: rowObj_(EVENT_COLS, v[i]) };
   return null;
 }
+function findAccountRow_(email) {
+  var v = sheet_('Accounts').getDataRange().getValues(), normalized = String(email).trim().toLowerCase();
+  for (var i = 1; i < v.length; i++) if (String(v[i][0]).trim().toLowerCase() === normalized) return { row: i + 1, obj: rowObj_(ACCOUNT_COLS, v[i]) };
+  return null;
+}
 function writeEventRow_(row, o) { sheet_('Events').getRange(row, 1, 1, EVENT_COLS.length).setValues([objRow_(EVENT_COLS, o)]); cache_().remove('ev:' + o.eventId); }
+function writeAccountRow_(row, o) { sheet_('Accounts').getRange(row, 1, 1, ACCOUNT_COLS.length).setValues([objRow_(ACCOUNT_COLS, o)]); }
 function log_(actor, action, eventId, detail) {
   try { appendObj_('ActivityLog', { ts: new Date().toISOString(), actor: actor, action: action, eventId: eventId || '', detail: sheetSafe_(sanitizeText_(detail, 200)) }); } catch (e) {}
 }

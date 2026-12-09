@@ -24,7 +24,7 @@ export function Dashboard() {
 
       {err && <Notice kind="err">{err} <button className="underline font-semibold" onClick={reload}>Try again</button></Notice>}
 
-      {stats && (stats.uploadsEnabled
+      {stats?.isGlobalAdmin && (stats.uploadsEnabled
         ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-[1.5px] border-ink bg-ok-soft px-4 py-3"><span className="flex items-center gap-2 text-sm font-semibold text-ok"><Icon name="check_circle" size={20} />Guests can upload right now</span><button className="btn btn-sm btn-danger" onClick={() => setConfirm('stop')}><Icon name="stop_circle" size={16} />Emergency stop</button></div>
         : <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-[1.5px] border-err bg-err-soft px-4 py-3" role="alert"><span className="flex items-center gap-2 text-sm font-semibold text-err"><Icon name="stop_circle" size={20} />EMERGENCY STOP is on. Every upload and wish is refused for every wedding.</span><button className="btn btn-sm btn-ink" onClick={() => setConfirm('resume')}><Icon name="play_arrow" size={16} />Resume uploads</button></div>)}
 
@@ -35,6 +35,7 @@ export function Dashboard() {
           <Stat icon="chat" label="Wishes" value={String(stats.totals.wishes)} />
           <Stat icon="storage" label="Photo storage" value={bytes(stats.totals.bytes)} sub="used by guest photos" />
         </div>
+        {stats.workspaceStorage && <div className="card-soft p-4"><div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm"><span className="font-semibold">Private workspace photo limit</span><span className="mono text-muted">{bytes(stats.workspaceStorage.usedBytes)} of {bytes(stats.workspaceStorage.limitBytes)}</span></div><Bar value={stats.workspaceStorage.usedBytes} max={stats.workspaceStorage.limitBytes} tone="ink" label="Private workspace photo storage used" /><p className="hint">Photos are stored in the service&rsquo;s Drive. Each account has a 1 GB photo limit.</p></div>}
         {stats.drive.usedBytes != null && stats.drive.limitBytes ? <div className="card-soft p-4"><div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm"><span className="font-semibold">Google Drive space (whole account)</span><span className="mono text-muted">{bytes(stats.drive.usedBytes)} of {bytes(stats.drive.limitBytes)}</span></div><Bar value={stats.drive.usedBytes} max={stats.drive.limitBytes} tone="ink" label="Drive storage used" /><p className="hint">Drive is shared with Gmail and Google Photos. Keep some room free before a big wedding.</p></div> : null}
 
         <h2 className="display pt-2 text-2xl">All weddings</h2>

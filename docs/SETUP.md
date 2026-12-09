@@ -34,6 +34,8 @@ Google's screens change; follow the on-screen wording if it differs a little.
    - Several owners? Run `setAdminEmails('a@gmail.com,b@gmail.com')` from a small function of your own.
 6. Open `/exec?action=config` in Chrome: `googleClientId` should now show your id.
 
+After setup, any verified Google account can sign in without being added to `ADMIN_EMAILS`. A new account automatically gets a private workspace folder in the service owner's Drive and can manage only weddings created in that workspace. Couples whose email is registered on a wedding still open their linked galleries. Workspace data uses the service owner's Drive quota; it is not stored in, or charged to, each visitor's personal Drive. New workspaces are limited to 25 per day, and each account is limited to 1 GB of original photos.
+
 ## Part D: the website (GitHub Pages, free)
 1. Open `site/js/config.js` in Notepad. Put your `/exec` link between the quotes and save. (It is public by design; it holds no password.)
 2. On github.com create a **new public repository**, for example `loud-lemons-photos`. Do not use your existing website's repository.

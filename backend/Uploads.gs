@@ -46,6 +46,73 @@ function adjustCounter_(key, delta) {
 function uploadRowExists_(eventId, uid) {
   return readAll_('Uploads').some(function (u) { return u.uploadId === uid && u.eventId === eventId; });
 }
+function accountStorageUsedFromRows_(email) {
+  var owned = {};
+  readAll_('Events').forEach(function (e) { if (e.status !== 'deleted' && normEmail_(e.ownerEmail) === normEmail_(email)) owned[e.eventId] = true; });
+  return readAll_('Uploads').reduce(function (sum, u) { return owned[u.eventId] ? sum + (Number(u.bytes) || 0) : sum; }, 0);
+}
+function accountStorageUsed_(email) {
+  return accountStorageUsedFromRows_(email);
+}
+function accountStorageReserved_(email) {
+  var pending = {};
+  readAll_('Uploads').forEach(function (u) { pending[u.eventId + ':' + u.uploadId] = true; });
+  return readAll_('StorageReservations').reduce(function (sum, r) {
+    return normEmail_(r.email) === normEmail_(email) && !pending[r.eventId + ':' + r.uploadId] ? sum + (Number(r.bytes) || 0) : sum;
+  }, 0);
+}
+function changeAccountStorageLocked_(email, delta) {
+  var row = findAccountRow_(email);
+  if (!row) throw new Error('Workspace account record is missing.');
+  var used = row.obj.usedBytes === '' ? accountStorageUsedFromRows_(email) : Number(row.obj.usedBytes) || 0;
+  row.obj.usedBytes = String(Math.max(0, used + delta));
+  writeAccountRow_(row.row, row.obj);
+}
+function findStorageReservation_(email, eventId, uid) {
+  var v = sheet_('StorageReservations').getDataRange().getValues(), normalized = normEmail_(email);
+  for (var i = 1; i < v.length; i++) {
+    if (normEmail_(String(v[i][0])) === normalized && String(v[i][1]) === eventId && String(v[i][2]) === uid)
+      return { row: i + 1, obj: rowObj_(STORAGE_RESERVATION_COLS, v[i]) };
+  }
+  return null;
+}
+function reserveAccountStorageLocked_(email, eventId, uid, bytes) {
+  if (findStorageReservation_(email, eventId, uid)) return;
+  appendObj_('StorageReservations', { email: email, eventId: eventId, uploadId: uid, bytes: bytes, createdAt: new Date().toISOString() });
+}
+function releaseAccountStorageLocked_(email, eventId, uid) {
+  var reservation = findStorageReservation_(email, eventId, uid);
+  if (reservation) sheet_('StorageReservations').deleteRow(reservation.row);
+}
+function storageReservationFileExists_(eventId, uid) {
+  var event = findEventRow_(eventId);
+  return !!(event && event.obj.status !== 'deleted' && fileByName_(DriveApp.getFolderById(event.obj.folderId), uid + '.jpg'));
+}
+function refreshAccountStorageLocked_(email) {
+  var row = findAccountRow_(email);
+  if (!row) throw new Error('Workspace account record is missing.');
+  var uploads = {};
+  readAll_('Uploads').forEach(function (u) { uploads[u.eventId + ':' + u.uploadId] = true; });
+  var reservations = sheet_('StorageReservations').getDataRange().getValues(), now = Date.now();
+  for (var i = reservations.length - 1; i >= 1; i--) {
+    if (normEmail_(String(reservations[i][0])) !== normEmail_(email)) continue;
+    var pending = uploads[String(reservations[i][1]) + ':' + String(reservations[i][2])];
+    var created = Date.parse(String(reservations[i][4] || ''));
+    var stale = !isFinite(created) || now - created > 10 * 60 * 1000;
+    if (pending || (stale && !storageReservationFileExists_(String(reservations[i][1]), String(reservations[i][2])))) sheet_('StorageReservations').deleteRow(i + 1);
+  }
+  var used = accountStorageUsedFromRows_(email);
+  row.obj.usedBytes = String(used);
+  writeAccountRow_(row.row, row.obj);
+  return used + accountStorageReserved_(email);
+}
+function adjustAccountReservation_(email, eventId, uid) {
+  var lock = lockOrNull_(5000); if (!lock) return false;
+  try {
+    releaseAccountStorageLocked_(email, eventId, uid);
+    return true;
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
 function uploadRow_(ev, uid, fileId, thumbId, size, b, status) {
   return { uploadId: uid, eventId: ev.eventId, fileId: fileId, thumbId: thumbId || '', originalName: sheetSafe_(sanitizeText_(b.name, LIM.filename)),
     guestName: sheetSafe_(sanitizeText_(b.guestName, LIM.name)), uploadedAt: new Date().toISOString(), bytes: size, status: status };
@@ -97,12 +164,24 @@ function upload_(b) {
 function recoverUpload_(ev, uid, file, thumbBytes, b) {
   var lock = lockOrNull_(10000); if (!lock) return { fail: fail_('busy', 'The server is busy. Try again in a moment.', true) };
   try {
-    if (uploadRowExists_(ev.eventId, uid)) return { body: { ok: true, duplicate: true, uid: uid } };
-    var thumbId = '', tf = DriveApp.getFolderById(ev.thumbsFolderId), t0 = fileByName_(tf, uid + '.jpg');
-    if (t0) thumbId = t0.getId();
-    else if (thumbBytes) { try { thumbId = tf.createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
+    var accountEmail = ev.ownerEmail && ev.ownerEmail !== '*' ? ev.ownerEmail : '';
+    if (uploadRowExists_(ev.eventId, uid)) {
+      if (accountEmail) refreshAccountStorageLocked_(accountEmail);
+      return { body: { ok: true, duplicate: true, uid: uid } };
+    }
     var size = file.getSize();
-    appendObj_('Uploads', uploadRow_(ev, uid, file.getId(), thumbId, size, b, 'saved'));   // if this throws again, the client simply retries again
+    if (accountEmail) {
+      var total = refreshAccountStorageLocked_(accountEmail), reservation = findStorageReservation_(accountEmail, ev.eventId, uid);
+      if (total - (reservation ? Number(reservation.obj.bytes) || 0 : 0) + size > ACCOUNT_STORAGE_LIMIT_BYTES)
+        return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
+    }
+    try {
+      var thumbId = '', tf = DriveApp.getFolderById(ev.thumbsFolderId), t0 = fileByName_(tf, uid + '.jpg');
+      if (t0) thumbId = t0.getId();
+      else if (thumbBytes) { try { thumbId = tf.createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
+      appendObj_('Uploads', uploadRow_(ev, uid, file.getId(), thumbId, size, b, 'saved'));
+      if (accountEmail) refreshAccountStorageLocked_(accountEmail);
+    } catch (err) { throw err; }   // retry can repair the existing Drive file
     addToCounter_('cnt:' + ev.eventId, 1); addToCounter_('bytes:' + ev.eventId, size);
     log_('system', 'repaired_upload', ev.eventId, uid);
     return { body: { ok: true, duplicate: false, repaired: true, uid: uid } };
@@ -111,14 +190,18 @@ function recoverUpload_(ev, uid, file, thumbBytes, b) {
 
 /** A brand-new photo: reserve a slot (limit + rate checks), write Drive, then the database row. */
 function newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder) {
-  var cntKey = 'cnt:' + ev.eventId, cache = cache_(), props = props_();
+  var cntKey = 'cnt:' + ev.eventId, cache = cache_(), props = props_(), accountEmail = ev.ownerEmail && ev.ownerEmail !== '*' ? ev.ownerEmail : '';
   var lock = lockOrNull_(8000); if (!lock) return { fail: fail_('busy', 'The server is busy. Try again in a moment.', true) };
   try {
     if (Number(props.getProperty(cntKey) || 0) >= ev.uploadLimit) return { fail: fail_('event_full', 'This event has reached its photo limit.') };
+    if (accountEmail && refreshAccountStorageLocked_(accountEmail) + bytes.length > ACCOUNT_STORAGE_LIMIT_BYTES)
+      return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
     var minKey = 'rl:p:' + ev.eventId + ':' + minuteBucket_(), sKey = 'ss:' + sess.id + ':p';
     if (Number(cache.get(minKey) || 0) >= EVENT_PHOTOS_PER_MIN) return { fail: fail_('rate_limited', REFUSALS.rate_limited, true) };
     if (Number(cache.get(sKey) || 0) >= SESSION_MAX_PHOTOS) return { fail: fail_('session_limit', REFUSALS.session_limit, false) };
-    addToCounter_(cntKey, 1);                                           // reserve a slot
+    if (accountEmail) reserveAccountStorageLocked_(accountEmail, ev.eventId, uid, bytes.length);
+    try { addToCounter_(cntKey, 1); }                                   // reserve a slot
+    catch (err) { if (accountEmail) releaseAccountStorageLocked_(accountEmail, ev.eventId, uid); throw err; }
   } finally { lock.releaseLock(); }
   try {
     var file = folder.createFile(Utilities.newBlob(bytes, 'image/jpeg', uid + '.jpg'));
@@ -131,6 +214,7 @@ function newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder) {
   } catch (err) {
     // The file may already be in Drive. We KEEP it: the phone's retry finds it and repairs the missing row.
     adjustCounter_(cntKey, -1);                                         // give the slot back; the repair takes it again
+    if (accountEmail && !file) adjustAccountReservation_(accountEmail, ev.eventId, uid);
     throw err;
   }
 }
