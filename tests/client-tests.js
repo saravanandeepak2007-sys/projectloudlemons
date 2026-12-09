@@ -23,6 +23,14 @@ const photo = (n = 600, seed = 1, name = 'p.jpg') => ({ bytes: (() => { const j 
 const live = []; const mk = (id, o = {}) => { const u = LL.createUploader(Object.assign({ eventId: id, baseDelayMs: 10, maxDelayMs: 80, rand: () => 0 }, o)); live.push(u); return u; };
 const filesIn = e => e.folders[e.ev.event.folderId]._files; const sleep = ms => new Promise(r => setTimeout(r, ms));
 const inIdb = async id => (await LL.store.forEvent(id)).length;
+async function waitForIdbCount(id, count, timeout = 1000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    if (await inIdb(id) === count) return true;
+    await sleep(5);
+  }
+  return false;
+}
 
 test('no upload-progress listener is ever attached (the thing that broke on Google)', async () => { const e = fresh(); const u = mk(e.id); await u.add([photo(600, 1), photo(600, 2)], 'Meena'); await u.idle(); assert.eq(net.uploadListenerSet, 0); });
 test('photos upload one per request; per-photo progress counts up to 100%; queue is emptied; files land in the right folder', async () => {
@@ -32,7 +40,8 @@ test('photos upload one per request; per-photo progress counts up to 100%; queue
 test('concurrency is limited (never more than 2 at once)', async () => { const e = fresh(); const u = mk(e.id, { concurrency: 2 }); net.latency = 15; await u.add(Array.from({ length: 8 }, (_, i) => photo(600, i + 1)), 'G'); await u.idle(); assert.eq(net.maxInflight, 2); assert.eq(filesIn({ ev: e.ev, folders: cur.folders }).length, 8); });
 test('large photo (3.5 MB) survives base64 + transfer intact', async () => { const e = fresh(); const u = mk(e.id); await u.add([photo(3.5 * 1024 * 1024, 7)], 'G'); const s = await u.idle(); assert.eq(s.done, 1); assert.eq(filesIn({ ev: e.ev, folders: cur.folders })[0].getSize(), 3.5 * 1024 * 1024); });
 test('REFRESH: queued photos survive a page reload and upload afterwards', async () => {
-  const e = fresh(); net.down = true; let u = mk(e.id, { maxTries: 99 }); await u.add([photo(600, 1), photo(600, 2), photo(600, 3)], 'Meena'); await sleep(60);
+  const e = fresh(); net.down = true; let u = mk(e.id, { maxTries: 99 }); await u.add([photo(600, 1), photo(600, 2), photo(600, 3)], 'Meena');
+  assert.ok(await waitForIdbCount(e.id, 3), 'all three photos reach IndexedDB before refresh');
   assert.eq(await inIdb(e.id), 3, 'still stored while offline'); assert.ok(u.snapshot().items.every(i => i.status !== 'failed'));
   u.stop(); u = null; const reborn = mk(e.id); assert.eq(reborn.snapshot().total, 0, 'new page starts empty in memory'); assert.eq(await reborn.resume(), 3, 'resume finds the 3 saved photos');
   net.down = false; const s = await reborn.idle(); assert.eq(s.done, 3); assert.eq(filesIn({ ev: e.ev, folders: cur.folders }).length, 3); assert.eq(await inIdb(e.id), 0); });

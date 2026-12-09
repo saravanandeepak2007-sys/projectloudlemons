@@ -1,12 +1,12 @@
 # Testing
 
-## What was run (on a pretend Google, inside this project)
-`npm test` runs, with no internet and no Google:
+## Automated checks (local stand-in for Google)
+`npm test` runs with no internet and no Google:
 - **Backend** (86 checks): the real `.gs` code on a fake Drive/Sheets/Cache/Lock, including failure injection (Sheets write fails, Drive fails), retries, the six audit fixes, Google sign-in verification, private account workspaces, tenant isolation, per-upload storage reservations, couple access, photo fetch/delete.
 - **Browser modules** (30 checks): the real upload queue, IndexedDB queue behaviour, retries.
 - **Live-test dry run** (28 checks): checks the live-test script itself.
 
-`npm run test:browser` (needs `npm i` and `npx playwright install chromium` once) opens the real website in Chromium (phone and desktop sizes) against the fake Google and checks 20 flows: landing, sign-in (owner passphrase and a stand-in for Google's button), creating a wedding (30 Feb refused, 29 Feb 2028 accepted), QR drawing, a guest uploading 3 photos and a wish from a phone-sized screen, admin viewing and deleting a photo, the couple opening the private link, large view, download of the original (JPEG bytes checked), "Download all" zip (file count checked), a wrong key, a stranger Google account, emergency stop and resume, and no sideways scrolling at 320 px.
+`npm run test:browser` (install the project dependencies and run `npx playwright install chromium` once) starts an in-memory Google/Drive/Sheets stand-in and runs the built website in Chromium. It checks landing and Google/passphrase sign-in, impossible-date validation, wedding creation and QR/link generation, guest photo uploads and wishes, admin photo/CSV downloads, couple account and private-link access, ZIP downloads, account workspace isolation, close/reopen and emergency stop/resume, and horizontal overflow at 320 px. It never writes to the live Google account or Drive.
 
 ## What the tests can NOT tell you
 - Real Google behaviour: Lock/Cache/Sheets timing, Drive sharing e-mails, Apps Script quotas.

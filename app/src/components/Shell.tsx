@@ -36,7 +36,7 @@ export function Footer() {
     <footer className="border-t-[1.5px] border-ink bg-ink text-cream">
       <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-8 text-sm md:flex-row md:items-center md:justify-between md:px-6">
         <div className="flex items-center gap-2"><span className="wordmark text-lemon" style={{ textShadow: '2px 2px 0 var(--color-pink)' }}>Loud Lemons</span><span className="text-cream/60">Wedding photos, shared properly.</span></div>
-        <div className="mono text-cream/60">Your photos live in your own Google Drive.</div>
+        <div className="mono text-cream/60">Each account has a private workspace in LOUD LEMONS Drive.</div>
       </div>
     </footer>
   );

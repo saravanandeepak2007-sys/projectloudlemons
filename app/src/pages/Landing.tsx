@@ -34,7 +34,7 @@ const features = [
   { icon: 'lock', t: 'Private by design', d: 'Photos sit in a private Google Drive folder. The gallery opens only for the couple\'s Google account or their secret link.' },
   { icon: 'download', t: 'Download everything', d: 'Open any photo large, download one, or download all of them in zip batches. No sign-in to Drive needed.' },
   { icon: 'phone_iphone', t: 'Made for phones', d: 'iPhone and Android friendly. Big HEIC photos are converted and resized on the phone before sending.' },
-  { icon: 'savings', t: 'Costs nothing', d: 'Runs on free Google and GitHub tools and your own Drive space. No subscription, no card.' },
+  { icon: 'savings', t: 'Costs nothing', d: 'Runs on free Google and GitHub tools, with a private Drive workspace for each photographer account. No subscription, no card.' },
 ];
 
 export function Landing() {
@@ -91,7 +91,7 @@ export function Landing() {
       {/* PRIVACY */}
       <section id="privacy" className="scroll-mt-20 bg-ink text-cream">
         <div className="mx-auto grid max-w-6xl gap-10 px-4 py-16 md:grid-cols-2 md:px-6 md:py-24">
-          <div><h2 className="display text-4xl text-lemon md:text-5xl" style={{ textShadow: '3px 3px 0 var(--color-pink)' }}>Your photos stay yours.</h2><p className="mt-5 max-w-md text-cream/80">Everything is stored in a private Google Drive folder that belongs to the photographer and is shared view-only with the couple. There is no public photo link.</p></div>
+          <div><h2 className="display text-4xl text-lemon md:text-5xl" style={{ textShadow: '3px 3px 0 var(--color-pink)' }}>Your photos stay yours.</h2><p className="mt-5 max-w-md text-cream/80">Everything is stored in a private Google Drive workspace allocated to the photographer&rsquo;s account and shared view-only with the couple. There is no public photo link.</p></div>
           <ul className="space-y-4">
             {['Guests can add photos and wishes, but never see anyone else\'s.', 'The gallery opens only for the couple\'s Google account, or a secret link that is never sent to any server log.', 'The photographer can pause all uploads with one Emergency stop, or close a wedding at any time.', 'The couple\'s secret link can be replaced at any time. The old one stops working instantly.'].map((t) => <li key={t} className="flex gap-3"><Icon name="shield" fill className="mt-0.5 shrink-0 text-lemon" size={22} /><span className="text-cream/90">{t}</span></li>)}
           </ul>
@@ -104,7 +104,7 @@ export function Landing() {
         <div className="mt-8 divide-y-[1.5px] divide-ink border-y-[1.5px] border-ink">
           {[
             ['Do guests need an account or an app?', 'No. They scan the QR code and the page opens in their phone browser.'],
-            ['How many photos fit?', 'Each wedding has a photo limit set by the photographer. Photos use the photographer\'s own free Google Drive space, so the total depends on how much room is left there.'],
+            ['How many photos fit?', 'Each wedding has a photo limit set by the photographer. Photos use that account\'s private workspace in LOUD LEMONS\' Google Drive, within its available storage quota.'],
             ['What if the venue has bad signal?', 'Photos wait on the guest\'s phone and retry automatically. They are removed from the phone only after the server confirms they are saved.'],
             ['Who can see the photos?', 'The photographer and the couple. Guests only see their own upload progress.'],
           ].map(([q, a]) => <details key={q} className="group py-4"><summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-bold">{q}<Icon name="add" className="shrink-0 transition-transform group-open:rotate-45" /></summary><p className="mt-2 text-muted">{a}</p></details>)}
