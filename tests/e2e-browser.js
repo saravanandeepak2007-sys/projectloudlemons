@@ -112,6 +112,11 @@ async function main() {
 
     await check('landing page renders and links to sign-in', async () => {
       await page.goto(base);
+      assert.equal(
+        await page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor),
+        'rgb(249, 249, 255)',
+        'site background uses the pale blue-gray reference surface',
+      );
       await page.getByRole('heading', { name: /Every guest.s photos/ }).waitFor({ state: 'visible' });
       await page.getByRole('link', { name: 'Sign in to start' }).waitFor({ state: 'visible' });
     });
