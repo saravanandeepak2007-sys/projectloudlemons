@@ -11,5 +11,6 @@ export function Admin({ route }: { route: Route }) {
   const s = useSession(); const [, b, c] = route.parts;
   useEffect(() => { if (!s) go('/signin'); else if (s.role !== 'admin') go('/couple'); }, [s]);
   if (!s || s.role !== 'admin') return <Page><Spinner label="Checking sign-in..." /></Page>;
+  if (b !== 'new' && !(b === 'e' && c)) return <div className="admin-dashboard-backdrop"><Page><Dashboard /></Page></div>;
   return <Page>{b === 'new' ? <NewEvent /> : b === 'e' && c ? <EventDetail key={c} id={c} tab={route.query.get('tab') || 'share'} /> : <Dashboard />}</Page>;
 }

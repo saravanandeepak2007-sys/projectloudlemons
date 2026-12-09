@@ -132,6 +132,9 @@ async function main() {
       await page.getByTestId('fake-google-signin').waitFor({ state: 'visible' });
       await page.getByTestId('fake-google-signin').click();
       await page.getByRole('heading', { name: /Your weddings/ }).waitFor({ state: 'visible' });
+      const dashboardBackground = page.locator('.admin-dashboard-backdrop');
+      assert.match(await dashboardBackground.evaluate((el) => getComputedStyle(el).backgroundImage), /radial-gradient/);
+      assert.match(await dashboardBackground.evaluate((el) => getComputedStyle(el).backgroundSize), /22px 22px/);
       await page.getByTestId('stat-weddings').waitFor({ state: 'visible' });
     });
 
