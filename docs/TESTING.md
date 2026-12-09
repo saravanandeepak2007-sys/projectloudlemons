@@ -6,7 +6,7 @@
 - **Browser modules** (30 checks): the real upload queue, IndexedDB queue behaviour, retries.
 - **Live-test dry run** (28 checks): checks the live-test script itself.
 
-`npm run test:browser` (install the project dependencies and run `npx playwright install chromium` once) starts an in-memory Google/Drive/Sheets stand-in and runs the built website in Chromium. It checks the pale blue-gray page background, landing and Google/passphrase sign-in, impossible-date validation, wedding creation and QR/link generation, guest photo uploads and wishes, admin photo/CSV downloads, couple account and private-link access, ZIP downloads, account workspace isolation, close/reopen and emergency stop/resume, and horizontal overflow at 320 px. It never writes to the live Google account or Drive.
+`npm run test:browser` (install the project dependencies and run `npx playwright install chromium` once) starts an in-memory Google/Drive/Sheets stand-in and runs the built website in Chromium. It checks the pale blue-gray page background and animated button glow, landing and Google/passphrase sign-in, impossible-date validation, wedding creation and QR/link generation, guest photo uploads and wishes, admin photo/CSV downloads, couple account and private-link access, ZIP downloads, account workspace isolation, close/reopen and emergency stop/resume, and horizontal overflow at 320 px. It never writes to the live Google account or Drive.
 
 ## What the tests can NOT tell you
 - Real Google behaviour: Lock/Cache/Sheets timing, Drive sharing e-mails, Apps Script quotas.

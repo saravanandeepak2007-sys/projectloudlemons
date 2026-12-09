@@ -118,7 +118,13 @@ async function main() {
         'site background uses the pale blue-gray reference surface',
       );
       await page.getByRole('heading', { name: /Every guest.s photos/ }).waitFor({ state: 'visible' });
-      await page.getByRole('link', { name: 'Sign in to start' }).waitFor({ state: 'visible' });
+      const signInLink = page.getByRole('link', { name: 'Sign in to start' });
+      await signInLink.waitFor({ state: 'visible' });
+      await signInLink.hover();
+      assert.equal(await signInLink.evaluate((el) => getComputedStyle(el, '::before').animationName), 'button-glow');
+      const navButton = page.getByRole('button', { name: 'How it works', exact: true });
+      await navButton.hover();
+      assert.equal(await navButton.evaluate((el) => getComputedStyle(el, '::before').animationName), 'button-glow');
     });
 
     await check('Google sign-in button loads and authenticates the owner', async () => {
