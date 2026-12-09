@@ -47,7 +47,7 @@ function googleLogin_(b) {
     token = randomHex_(48); cache_().put('tok:' + sha256_(token), '1', TOKEN_TTL_SEC); log_('admin', 'google_login_admin', '', v.email);
     return json_({ ok: true, role: 'admin', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
   }
-  if (!eventsForEmail_(v.email).length) { log_('system', 'google_login_refused', '', v.email); return fail_('no_access', 'This Google account is not linked to any wedding. Ask the photographer to add this email address.', false); }
+  if (!eventsForEmail_(v.email).length) { log_('system', 'google_login_refused', '', v.email); return fail_('no_access', 'This Google account is not linked to any wedding. Ask the photographer to add this exact Google email in the wedding Settings, then sign in again.', false); }
   token = randomHex_(48); cache_().put('ctok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('couple', 'google_login_couple', '', v.email);
   return json_({ ok: true, role: 'couple', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
 }

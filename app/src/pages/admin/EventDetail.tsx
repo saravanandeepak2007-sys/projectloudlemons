@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { type EventAdmin, type GalleryItem, type Wish } from '../../lib/api';
 import { Empty, Icon, Modal, Notice, Spinner, toast } from '../../components/ui';
 import { b64ToBytes, bytes, date, safeName, saveBlob, when } from '../../lib/format';
+import { makeZip } from '../../lib/zip';
 import { go, href, linkTo } from '../../lib/router';
 import { EventForm, formPayload, fromEvent } from './EventForm';
 import { Bar, Confirm, CopyRow, KeyModal, StatusChip, guestLink, qrDataUrl, useAdminCall } from './shared';
@@ -78,7 +79,9 @@ function ShareTab({ ev, reload }: { ev: EventAdmin; reload: () => void }) {
 function PhotosTab({ ev, reload }: { ev: EventAdmin; reload: () => void }) {
   const adm = useAdminCall(); const [page, setPage] = useState(1); const [items, setItems] = useState<GalleryItem[]>([]); const [total, setTotal] = useState(0); const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true); const [err, setErr] = useState('');
-  const [view, setView] = useState<GalleryItem | null>(null); const [big, setBig] = useState(''); const [bigErr, setBigErr] = useState(''); const [del, setDel] = useState<GalleryItem | null>(null); const [busy, setBusy] = useState(false); const [rec, setRec] = useState('');
+  const [view, setView] = useState<GalleryItem | null>(null); const [big, setBig] = useState(''); const [bigErr, setBigErr] = useState(''); const [del, setDel] = useState<GalleryItem | null>(null); const [busy, setBusy] = useState(false);
+  const [photoDl, setPhotoDl] = useState<string | null>(null);
+  const [allDl, setAllDl] = useState<{ running: boolean; done: number; total: number; error: string; failed: string[] }>({ running: false, done: 0, total: 0, error: '', failed: [] });
   const load = useCallback(async (p: number) => {
     setLoading(true); const r = await adm<{ items: GalleryItem[]; total: number; hasMore: boolean }>('gallery', { eventId: ev.eventId, page: p }); setLoading(false);
     if (!r.ok) return setErr(r.error); setErr(''); setItems(r.items); setTotal(r.total); setMore(r.hasMore);
@@ -87,17 +90,77 @@ function PhotosTab({ ev, reload }: { ev: EventAdmin; reload: () => void }) {
   useEffect(() => { load(page); }, [load, page]);
   async function open(it: GalleryItem) { setView(it); setBig(''); setBigErr(''); const r = await adm<{ data: string }>('photo', { eventId: ev.eventId, uploadId: it.uploadId }); if (r.ok) setBig('data:image/jpeg;base64,' + r.data); else setBigErr(r.error); }
   async function remove() { if (!del) return; setBusy(true); const r = await adm('deletePhoto', { eventId: ev.eventId, uploadId: del.uploadId }); setBusy(false); if (r.ok) { toast('Photo deleted'); setDel(null); setView(null); load(page); reload(); } else { toast(r.error, 'err'); setDel(null); } }
-  async function repair() { setBusy(true); setRec(''); const r = await adm<{ adopted: number; uploads: number; wishes: number }>('reconcile', { eventId: ev.eventId }); setBusy(false); if (r.ok) { setRec(r.adopted ? `Recovered ${r.adopted} photo${r.adopted === 1 ? '' : 's'} that reached Drive but were missing from the list. Counts are now ${r.uploads} photos and ${r.wishes} wishes.` : `Everything matches: ${r.uploads} photos and ${r.wishes} wishes.`); load(1); setPage(1); reload(); } else setRec(r.error); }
+  async function downloadOne(it: GalleryItem) {
+    setPhotoDl(it.uploadId);
+    try {
+      const r = await adm<{ data: string; name: string }>('photo', { eventId: ev.eventId, uploadId: it.uploadId });
+      if (!r.ok) { toast(r.error, 'err'); return; }
+      saveBlob(safeName(r.name || it.name, 'photo'), new Blob([b64ToBytes(r.data) as BlobPart], { type: 'image/jpeg' }));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Download failed. Please try again.', 'err');
+    } finally { setPhotoDl(null); }
+  }
+  async function downloadAll() {
+    setAllDl({ running: true, done: 0, total: 0, error: '', failed: [] });
+    try {
+      const all: Pick<GalleryItem, 'uploadId' | 'name'>[] = [];
+      let p = 1, totalCount = 0;
+      for (;;) {
+        const r = await adm<{ items: GalleryItem[]; total: number; hasMore: boolean }>('gallery', { eventId: ev.eventId, page: p });
+        if (!r.ok) { setAllDl({ running: false, done: 0, total: totalCount, error: r.error, failed: [] }); return; }
+        totalCount = r.total;
+        all.push(...r.items.map(({ uploadId, name }) => ({ uploadId, name })));
+        setAllDl((s) => ({ ...s, total: totalCount }));
+        if (!r.hasMore) break;
+        p++;
+      }
+      const failed: string[] = [];
+      for (let start = 0; start < all.length; start += 25) {
+        const chunk = all.slice(start, start + 25);
+        const files: ({ name: string; data: Uint8Array } | null)[] = new Array(chunk.length).fill(null);
+        let next = 0;
+        const worker = async () => {
+          while (next < chunk.length) {
+            const i = next++;
+            const item = chunk[i];
+            const r = await adm<{ data: string; name: string }>('photo', { eventId: ev.eventId, uploadId: item.uploadId });
+            if (r.ok) files[i] = { name: safeName(r.name || item.name, 'photo'), data: b64ToBytes(r.data) };
+            else failed.push(item.name || item.uploadId);
+            setAllDl((s) => ({ ...s, done: s.done + 1, failed: failed.slice() }));
+          }
+        };
+        await Promise.all([worker(), worker()]);
+        const used = new Set<string>();
+        const zipped = files.filter((f): f is { name: string; data: Uint8Array } => !!f).map((f) => {
+          const dot = f.name.lastIndexOf('.');
+          const stem = dot > 0 ? f.name.slice(0, dot) : f.name;
+          const ext = dot > 0 ? f.name.slice(dot) : '';
+          let name = f.name, suffix = 2;
+          while (used.has(name.toLowerCase())) name = `${stem}-${suffix++}${ext}`;
+          used.add(name.toLowerCase());
+          return { ...f, name };
+        });
+        if (zipped.length) saveBlob(`${safeName(ev.coupleNames, 'wedding')}-photos-part-${Math.floor(start / 25) + 1}.zip`, makeZip(zipped));
+        if (start + 25 < all.length) await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      setAllDl((s) => ({ ...s, running: false, failed: failed.slice(), error: failed.length ? `${failed.length} photo${failed.length === 1 ? '' : 's'} could not be downloaded.` : '' }));
+      if (!failed.length) toast('All photos downloaded');
+    } catch (e) {
+      setAllDl((s) => ({ ...s, running: false, error: e instanceof Error ? e.message : 'Download failed. Please try again.' }));
+    }
+  }
   const pages = Math.max(1, Math.ceil(total / 12));
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-muted"><b className="text-ink">{total}</b> photo{total === 1 ? '' : 's'} &middot; {bytes(ev.bytes)}</p><button className="btn btn-sm" onClick={repair} disabled={busy}><Icon name="build" size={16} />Check &amp; repair</button></div>
-      {rec && <Notice kind="ok">{rec}</Notice>}{err && <Notice kind="err">{err}</Notice>}
+      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-muted"><b className="text-ink">{total}</b> photo{total === 1 ? '' : 's'} &middot; {bytes(ev.bytes)}</p><button className="btn btn-sm btn-pink" onClick={downloadAll} disabled={allDl.running || photoDl !== null || total === 0}><Icon name="download" size={16} />{allDl.running ? `Downloading ${allDl.done} of ${allDl.total || total}...` : 'Download all'}</button></div>
+      {allDl.running && <p className="text-sm text-muted" role="status">Photos are saved in ZIP files of up to 25. Keep this page open until the download finishes.</p>}
+      {allDl.error && <Notice kind="err">{allDl.error}{allDl.failed.length > 0 ? ` Failed: ${allDl.failed.slice(0, 5).join(', ')}${allDl.failed.length > 5 ? ', ...' : ''}` : ''}</Notice>}
+      {err && <Notice kind="err">{err}</Notice>}
       {loading && !items.length ? <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{Array.from({ length: 8 }).map((_, i) => <div key={i} className="sk aspect-square" />)}</div>
         : !items.length ? <Empty icon="photo_library" title="No photos yet">Photos appear here as soon as guests upload them.</Empty>
         : <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4" data-testid="photo-grid">{items.map((it) => (
           <figure key={it.uploadId} className="card-soft group overflow-hidden"><button className="block aspect-square w-full bg-cream-2" onClick={() => open(it)} aria-label={`Open photo from ${it.guestName || 'a guest'}`}>{it.thumb ? <img src={'data:image/jpeg;base64,' + it.thumb} alt="" className="h-full w-full object-cover transition-transform group-hover:scale-[1.03]" /> : <span className="grid h-full place-items-center text-muted"><Icon name="image" size={32} /></span>}</button>
-            <figcaption className="flex items-center justify-between gap-2 px-3 py-2"><div className="min-w-0"><div className="truncate text-xs font-semibold">{it.guestName || 'Guest'}</div><div className="mono truncate text-muted">{bytes(it.bytes)}</div></div><button className="btn btn-sm btn-ghost shrink-0 !px-2" onClick={() => setDel(it)} aria-label="Delete photo"><Icon name="delete" size={16} /></button></figcaption></figure>))}</div>}
+            <figcaption className="flex items-center justify-between gap-2 px-3 py-2"><div className="min-w-0"><div className="truncate text-xs font-semibold">{it.guestName || 'Guest'}</div><div className="mono truncate text-muted">{bytes(it.bytes)}</div></div><div className="flex shrink-0"><button className="btn btn-sm btn-ghost !px-2" onClick={() => downloadOne(it)} disabled={photoDl !== null || allDl.running} aria-label={`Download photo from ${it.guestName || 'a guest'}`}><Icon name="download" size={16} /></button><button className="btn btn-sm btn-ghost !px-2" onClick={() => setDel(it)} aria-label="Delete photo"><Icon name="delete" size={16} /></button></div></figcaption></figure>))}</div>}
       {total > 12 && <div className="flex items-center justify-center gap-3"><button className="btn btn-sm" disabled={page <= 1 || loading} onClick={() => setPage(page - 1)}><Icon name="chevron_left" size={16} />Previous</button><span className="mono">Page {page} of {pages}</span><button className="btn btn-sm" disabled={!more || loading} onClick={() => setPage(page + 1)}>Next<Icon name="chevron_right" size={16} /></button></div>}
       <Modal open={!!view} onClose={() => setView(null)} title={view?.name && view.name !== 'recovered' ? view.name : 'Photo'} wide>
         {view && <><div className="grid min-h-[200px] place-items-center overflow-hidden rounded-xl border border-line bg-cream-2">{big ? <img src={big} alt={`Photo from ${view.guestName || 'a guest'}`} className="max-h-[60vh] w-auto max-w-full" /> : bigErr ? <Notice kind="err">{bigErr}</Notice> : view.thumb ? <div className="relative"><img src={'data:image/jpeg;base64,' + view.thumb} alt="" className="max-h-[50vh] opacity-60 blur-[1px]" /><div className="absolute inset-0 grid place-items-center"><Spinner label="Loading full photo..." /></div></div> : <Spinner />}</div>
