@@ -10,4 +10,28 @@ export interface LLGlobal {
   prepImage(file: File): Promise<{ bytes: ArrayBuffer; thumb: string; name: string; fp: string }>;
   newId(): string;
 }
-declare global { interface Window { LL: LLGlobal; LL_CONFIG?: { endpoint?: string }; qrcode: any; google?: any } }
+export interface GoogleCodeResponse { code?: string; error?: string; error_description?: string; scope?: string; state?: string }
+export interface GoogleCodeClient { requestCode(): void }
+export interface GoogleCodeError { type: 'popup_failed_to_open' | 'popup_closed' | 'unknown' }
+export interface GoogleCodeClientOptions {
+  client_id: string;
+  scope: string;
+  ux_mode: 'popup';
+  state: string;
+  select_account: boolean;
+  callback(response: GoogleCodeResponse): void;
+  error_callback(error: GoogleCodeError): void;
+}
+declare global {
+  interface Window {
+    LL: LLGlobal;
+    LL_CONFIG?: { endpoint?: string };
+    qrcode: any;
+    google?: {
+      accounts: {
+        id: any;
+        oauth2: { initCodeClient(options: GoogleCodeClientOptions): GoogleCodeClient };
+      };
+    };
+  }
+}

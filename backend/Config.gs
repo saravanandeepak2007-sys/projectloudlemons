@@ -34,8 +34,8 @@ var SESSION_MAX_WISHES = 5;                      // wishes one session ticket ma
 var EVENT_PHOTOS_PER_MIN = 120;                  // all guests together, per event, per minute
 var EVENT_WISHES_PER_MIN = 30;
 
-var EVENT_COLS  = ['eventId','title','coupleNames','eventDate','status','expiresAt','folderId','thumbsFolderId','uploadLimit','theme','coupleEmail','shared','galleryKeyHash','createdAt','updatedAt','ownerEmail'];
-var ACCOUNT_COLS = ['email','folderId','thumbsFolderId','createdAt','usedBytes'];
+var EVENT_COLS  = ['eventId','title','coupleNames','eventDate','status','expiresAt','folderId','thumbsFolderId','uploadLimit','theme','coupleEmail','shared','galleryKeyHash','createdAt','updatedAt','ownerEmail','storageMode'];
+var ACCOUNT_COLS = ['email','folderId','thumbsFolderId','createdAt','usedBytes','storageMode'];
 var STORAGE_RESERVATION_COLS = ['email','eventId','uploadId','bytes','createdAt'];
 var UPLOAD_COLS = ['uploadId','eventId','fileId','thumbId','originalName','guestName','uploadedAt','bytes','status'];
 var WISH_COLS   = ['wishId','eventId','guestName','message','createdAt'];

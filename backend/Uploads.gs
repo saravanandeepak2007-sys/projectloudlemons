@@ -86,7 +86,7 @@ function releaseAccountStorageLocked_(email, eventId, uid) {
 }
 function storageReservationFileExists_(eventId, uid) {
   var event = findEventRow_(eventId);
-  return !!(event && event.obj.status !== 'deleted' && fileByName_(DriveApp.getFolderById(event.obj.folderId), uid + '.jpg'));
+  return !!(event && event.obj.status !== 'deleted' && fileByName_(driveFolderById_(event.obj.folderId, driveOwnerForEvent_(event.obj)), uid + '.jpg'));
 }
 function refreshAccountStorageLocked_(email) {
   var row = findAccountRow_(email);
@@ -151,7 +151,7 @@ function upload_(b) {
 
   var committed = false;
   try {
-    var folder = DriveApp.getFolderById(ev.folderId);    // trusted folder from OUR record
+    var driveOwner = driveOwnerForEvent_(ev), folder = driveFolderById_(ev.folderId, driveOwner);    // trusted folder from OUR record
     var existing = fileByName_(folder, uid + '.jpg');    // Drive is the permanent memory; the cache can expire
     var res = existing ? recoverUpload_(ev, uid, existing, thumbBytes, b) : newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder);
     if (res.fail) return res.fail;
@@ -169,14 +169,14 @@ function recoverUpload_(ev, uid, file, thumbBytes, b) {
       if (accountEmail) refreshAccountStorageLocked_(accountEmail);
       return { body: { ok: true, duplicate: true, uid: uid } };
     }
-    var size = file.getSize();
+    var size = file.getSize(), driveOwner = driveOwnerForEvent_(ev);
     if (accountEmail) {
       var total = refreshAccountStorageLocked_(accountEmail), reservation = findStorageReservation_(accountEmail, ev.eventId, uid);
       if (total - (reservation ? Number(reservation.obj.bytes) || 0 : 0) + size > ACCOUNT_STORAGE_LIMIT_BYTES)
         return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
     }
     try {
-      var thumbId = '', tf = DriveApp.getFolderById(ev.thumbsFolderId), t0 = fileByName_(tf, uid + '.jpg');
+      var thumbId = '', tf = driveFolderById_(ev.thumbsFolderId, driveOwner), t0 = fileByName_(tf, uid + '.jpg');
       if (t0) thumbId = t0.getId();
       else if (thumbBytes) { try { thumbId = tf.createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
       appendObj_('Uploads', uploadRow_(ev, uid, file.getId(), thumbId, size, b, 'saved'));
@@ -206,7 +206,7 @@ function newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder) {
   try {
     var file = folder.createFile(Utilities.newBlob(bytes, 'image/jpeg', uid + '.jpg'));
     var thumbId = '';
-    if (thumbBytes) { try { thumbId = DriveApp.getFolderById(ev.thumbsFolderId).createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
+    if (thumbBytes) { try { thumbId = driveFolderById_(ev.thumbsFolderId, driveOwnerForEvent_(ev)).createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
     appendObj_('Uploads', uploadRow_(ev, uid, file.getId(), thumbId, bytes.length, b, 'saved'));
     adjustCounter_('bytes:' + ev.eventId, bytes.length);
     bump_('rl:p:' + ev.eventId + ':' + minuteBucket_(), 120); bump_('ss:' + sess.id + ':p', 21600);   // budgets are used up only by photos that were really saved

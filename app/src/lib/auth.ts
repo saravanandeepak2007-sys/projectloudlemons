@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { call, getConfig } from './api';
-export interface Session { role: 'admin' | 'couple'; token: string; email?: string }
+export interface Session { role: 'admin' | 'couple'; token: string; email?: string; driveConnected?: boolean }
 const KEY = 'll_session';
 const subs = new Set<() => void>();
 let mem: Session | null = null;
@@ -23,8 +23,27 @@ export function loadGsi(): Promise<void> {
   return gsi;
 }
 export async function loginWithGoogleCredential(idToken: string) {
-  const r = await call<{ role: 'admin' | 'couple'; token: string; email: string }>('googleLogin', { idToken });
-  if (r.ok) setSession({ role: r.role, token: r.token, email: r.email });
+  const r = await call<{ role: 'admin' | 'couple'; token: string; email: string; driveConnected: boolean }>('googleLogin', { idToken });
+  if (r.ok) setSession({ role: r.role, token: r.token, email: r.email, driveConnected: r.driveConnected });
+  return r;
+}
+export async function beginGoogleDriveConnect() {
+  const session = read();
+  if (!session || session.role !== 'admin') return { ok: false as const, code: 'unauthorized', error: 'Please sign in again.', retryable: false };
+  return call<{ state: string }>('beginDriveConnect', { token: session.token });
+}
+export async function connectGoogleDrive(code: string, state: string) {
+  const session = read();
+  if (!session || session.role !== 'admin') return { ok: false as const, code: 'unauthorized', error: 'Please sign in again.', retryable: false };
+  const r = await call<{ driveConnected: boolean; folderUrl: string }>('connectDrive', { token: session.token, code, state });
+  if (r.ok) setSession({ ...session, driveConnected: true });
+  return r;
+}
+export async function disconnectGoogleDrive() {
+  const session = read();
+  if (!session || session.role !== 'admin') return { ok: false as const, code: 'unauthorized', error: 'Please sign in again.', retryable: false };
+  const r = await call<{ driveConnected: boolean; revoked: boolean }>('disconnectDrive', { token: session.token });
+  if (r.ok) setSession({ ...session, driveConnected: false });
   return r;
 }
 export async function loginWithPassphrase(passphrase: string) {

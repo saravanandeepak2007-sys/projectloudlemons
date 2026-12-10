@@ -30,7 +30,7 @@ async function googleContext(browser) {
     viewport: { width: 1280, height: 900 },
   });
   await context.addInitScript(() => {
-    let callback;
+    let callback, email = 'owner@example.com';
     window.google = {
       accounts: {
         id: {
@@ -41,12 +41,21 @@ async function googleContext(browser) {
             button.textContent = 'Sign in with Google';
             button.dataset.testid = 'fake-google-signin';
             button.addEventListener('click', async () => {
-              const email = new URLSearchParams(location.search).get('testEmail') || 'owner@example.com';
+              email = new URLSearchParams(location.search).get('testEmail') || 'owner@example.com';
               const response = await fetch('/__demo/idtoken?email=' + encodeURIComponent(email));
               const data = await response.json();
               callback({ credential: data.token });
             });
             target.replaceChildren(button);
+          },
+        },
+        oauth2: {
+          initCodeClient(options) {
+            return { requestCode: async () => {
+              const response = await fetch('/__demo/drivecode?email=' + encodeURIComponent(email));
+              const result = await response.json();
+              options.callback({ ...result, state: options.state, scope: options.scope });
+            } };
           },
         },
       },
@@ -67,6 +76,11 @@ async function signIn(context, base, email, heading = /Your weddings/) {
   await page.getByTestId('fake-google-signin').waitFor({ state: 'visible' });
   await page.getByTestId('fake-google-signin').click();
   await page.getByRole('heading', { name: heading }).waitFor({ state: 'visible' });
+  const connect = page.getByTestId('connect-drive');
+  if (await connect.count()) {
+    await connect.click();
+    await connect.waitFor({ state: 'detached' });
+  }
   return page;
 }
 
@@ -136,6 +150,16 @@ async function main() {
       assert.match(await dashboardBackground.evaluate((el) => getComputedStyle(el).backgroundImage), /radial-gradient/);
       assert.match(await dashboardBackground.evaluate((el) => getComputedStyle(el).backgroundSize), /22px 22px/);
       await page.getByTestId('stat-weddings').waitFor({ state: 'visible' });
+      await page.getByTestId('connect-drive').click();
+      await page.getByTestId('connect-drive').waitFor({ state: 'detached' });
+      await page.getByRole('button', { name: 'Disconnect Google Drive' }).click();
+      const disconnectDialog = page.getByRole('dialog', { name: 'Disconnect Google Drive' });
+      await disconnectDialog.getByRole('button', { name: 'Disconnect Drive' }).click();
+      await page.getByTestId('connect-drive').waitFor({ state: 'visible' });
+      await page.getByTestId('connect-drive').click();
+      await page.getByTestId('connect-drive').waitFor({ state: 'detached' });
+      await page.goto(`${base}/#/admin/new`);
+      await page.getByLabel('Wedding title').waitFor({ state: 'visible' });
     });
 
     await check('owner passphrase fallback authenticates', async () => {

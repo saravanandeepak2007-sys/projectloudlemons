@@ -3,3 +3,14 @@
 
 # Installed dependencies
 node_modules/
+
+# Local credentials and secret configuration
+.env
+.env.*
+!.env.example
+.clasprc.json
+credentials*.json
+*client_secret*.json
+service-account*.json
+token.json
+oauth-token*.json

@@ -35,8 +35,8 @@ var SESSION_MAX_WISHES = 5;                      // wishes one session ticket ma
 var EVENT_PHOTOS_PER_MIN = 120;                  // all guests together, per event, per minute
 var EVENT_WISHES_PER_MIN = 30;
 
-var EVENT_COLS  = ['eventId','title','coupleNames','eventDate','status','expiresAt','folderId','thumbsFolderId','uploadLimit','theme','coupleEmail','shared','galleryKeyHash','createdAt','updatedAt','ownerEmail'];
-var ACCOUNT_COLS = ['email','folderId','thumbsFolderId','createdAt','usedBytes'];
+var EVENT_COLS  = ['eventId','title','coupleNames','eventDate','status','expiresAt','folderId','thumbsFolderId','uploadLimit','theme','coupleEmail','shared','galleryKeyHash','createdAt','updatedAt','ownerEmail','storageMode'];
+var ACCOUNT_COLS = ['email','folderId','thumbsFolderId','createdAt','usedBytes','storageMode'];
 var STORAGE_RESERVATION_COLS = ['email','eventId','uploadId','bytes','createdAt'];
 var UPLOAD_COLS = ['uploadId','eventId','fileId','thumbId','originalName','guestName','uploadedAt','bytes','status'];
 var WISH_COLS   = ['wishId','eventId','guestName','message','createdAt'];
@@ -121,7 +121,7 @@ function adminOwnsEvent_(scope, ev) { return scope === '*' || (!!scope && normEm
 function adminLogout_(token) { if (isAdmin_(token)) cache_().remove('tok:' + sha256_(token)); }
 
 /* ===== Auth.gs ===== */
-/** Auth.gs: Google sign-in creates a private owner workspace for new accounts, or grants couple access where linked.
+/** Auth.gs: Google sign-in creates a private photographer account, or grants couple access where linked.
  *
  *  How it works: the page gets a Google ID token (a signed proof of who the person is) from Google's own sign-in button
  *  and sends it here. We ask Google to verify it (tokeninfo), check that it was made for OUR client id, and then hand back
@@ -165,19 +165,23 @@ function eventsForEmail_(email) {
 function googleLogin_(b) {
   var v = verifyGoogleToken_(b.idToken);
   if (!v.ok) return fail_(v.code, v.msg, v.retryable);
-  var workspace = ensureAccountWorkspace_(v.email);
-  if (!workspace.ok) return fail_(workspace.code, workspace.error, workspace.retryable);
-  var token;
   if (adminEmails_().indexOf(v.email) >= 0) {
-    token = randomHex_(48); cache_().put('tok:' + sha256_(token), '*:' + v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_admin', '', v.email);
-    return json_({ ok: true, role: 'admin', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+    var adminRecord = ensureAccountRecord_(v.email);
+    if (!adminRecord.ok) return fail_(adminRecord.code, adminRecord.error, adminRecord.retryable);
+    var token = randomHex_(48);
+    cache_().put('tok:' + sha256_(token), '*:' + v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_admin', '', v.email);
+    return json_({ ok: true, role: 'admin', token: token, email: v.email, driveConnected: driveLinked_(v.email), expiresInSec: TOKEN_TTL_SEC });
   }
   if (eventsForEmail_(v.email).length) {
-    token = randomHex_(48); cache_().put('ctok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('couple', 'google_login_couple', '', v.email);
-    return json_({ ok: true, role: 'couple', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+    var coupleToken = randomHex_(48);
+    cache_().put('ctok:' + sha256_(coupleToken), v.email, TOKEN_TTL_SEC); log_('couple', 'google_login_couple', '', v.email);
+    return json_({ ok: true, role: 'couple', token: coupleToken, email: v.email, driveConnected: false, expiresInSec: TOKEN_TTL_SEC });
   }
-  token = randomHex_(48); cache_().put('tok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_workspace', '', v.email);
-  return json_({ ok: true, role: 'admin', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+  var account = ensureAccountRecord_(v.email);
+  if (!account.ok) return fail_(account.code, account.error, account.retryable);
+  var token = randomHex_(48);
+  cache_().put('tok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_workspace', '', v.email);
+  return json_({ ok: true, role: 'admin', token: token, email: v.email, driveConnected: driveLinked_(v.email), expiresInSec: TOKEN_TTL_SEC });
 }
 /** The couple's e-mail for a valid couple token, otherwise '' */
 function coupleEmailOf_(token) { return (typeof token === 'string' && /^[a-f0-9]{48}$/.test(token)) ? (cache_().get('ctok:' + sha256_(token)) || '') : ''; }
@@ -271,6 +275,268 @@ function log_(actor, action, eventId, detail) {
   try { appendObj_('ActivityLog', { ts: new Date().toISOString(), actor: actor, action: action, eventId: eventId || '', detail: sheetSafe_(sanitizeText_(detail, 200)) }); } catch (e) {}
 }
 
+/* ===== DriveOAuth.gs ===== */
+/** DriveOAuth.gs: user-owned Drive access. Refresh tokens stay only in Script Properties. */
+
+var DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+var DRIVE_API_ROOT = 'https://www.googleapis.com/drive/v3';
+var DRIVE_UPLOAD_ROOT = 'https://www.googleapis.com/upload/drive/v3';
+
+function driveSecret_() { return props_().getProperty('GOOGLE_CLIENT_SECRET') || ''; }
+function driveRefreshKey_(email) { return 'DRIVE_REFRESH_' + sha256_(normEmail_(email)); }
+function driveLinked_(email) { return !!(email && props_().getProperty(driveRefreshKey_(email))); }
+function driveAccessCacheKey_(email) { return 'drive_access:' + sha256_(normEmail_(email)); }
+function driveStateCacheKey_(state) { return 'drive_oauth_state:' + sha256_(state); }
+function driveRedirectUri_() { return props_().getProperty('GOOGLE_OAUTH_REDIRECT_URI') || ''; }
+
+function setGoogleOAuthClientSecret(secret) {
+  secret = String(secret || '').trim();
+  if (secret.length < 20 || secret.length > 500) throw new Error('Enter the OAuth web-client secret from Google Cloud.');
+  props_().setProperty('GOOGLE_CLIENT_SECRET', secret);
+  Logger.log('Google OAuth client secret saved in Script Properties; this is not application-level encryption.');
+}
+
+function setGoogleOAuthRedirectUri(uri) {
+  uri = String(uri || '').trim();
+  if (!/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?$/.test(uri)) throw new Error('Enter the HTTPS origin of the page that requests Drive authorization, with no path or trailing slash.');
+  props_().setProperty('GOOGLE_OAUTH_REDIRECT_URI', uri);
+  Logger.log('Google OAuth popup origin saved.');
+}
+
+function oauthJson_(url, payload) {
+  var response = UrlFetchApp.fetch(url, { method: 'post', payload: payload, muteHttpExceptions: true });
+  var text = response.getContentText(), result;
+  try { result = JSON.parse(text); } catch (e) { result = null; }
+  if (response.getResponseCode() !== 200 || !result) {
+    if (result && result.error === 'invalid_grant') throw new Error('drive_invalid_grant');
+    if (result && result.error === 'invalid_client') throw new Error('drive_not_configured');
+    throw new Error('drive_oauth_unavailable');
+  }
+  return result;
+}
+
+function beginDriveConnect_(adminIdentity, sessionToken) {
+  if (!adminIdentity || adminIdentity === '*' || !EMAIL_RE.test(adminIdentity))
+    return fail_('forbidden', 'Sign in with the Google account that will own this Drive connection.');
+  if (!driveRedirectUri_()) return fail_('drive_not_configured', 'The Google OAuth popup origin is not configured. Please contact the site owner.');
+  var state = randomHex_(64);
+  cache_().put(driveStateCacheKey_(state), JSON.stringify({
+    email: normEmail_(adminIdentity),
+    sessionHash: sha256_(sessionToken),
+    redirectUri: driveRedirectUri_()
+  }), 600);
+  return json_({ ok: true, state: state });
+}
+
+function consumeDriveState_(state, email, sessionToken) {
+  if (typeof state !== 'string' || !/^[a-f0-9]{64}$/.test(state)) return null;
+  // Apps Script doPost does not expose request headers, so validate a one-use state bound to this admin session.
+  var lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    var key = driveStateCacheKey_(state), value = cache_().get(key);
+    if (!value) return null;
+    var record;
+    try { record = JSON.parse(value); } catch (e) { return null; }
+    if (!record || record.email !== normEmail_(email) || record.sessionHash !== sha256_(sessionToken) ||
+        record.redirectUri !== driveRedirectUri_()) return null;
+    cache_().remove(key);
+    return record;
+  } finally { lock.releaseLock(); }
+}
+
+function exchangeDriveCode_(email, code, redirectUri) {
+  email = normEmail_(email);
+  if (!EMAIL_RE.test(email) || typeof code !== 'string' || !/^[A-Za-z0-9/+=_-]{20,4096}$/.test(code) ||
+      redirectUri !== driveRedirectUri_())
+    return { ok: false, code: 'bad_request', error: 'Could not connect Google Drive. Please try again.' };
+  var clientId = googleClientId_(), clientSecret = driveSecret_();
+  if (!clientId || !clientSecret || !redirectUri) return { ok: false, code: 'drive_not_configured', error: 'Google Drive linking is not configured yet. Please contact the site owner.' };
+  try {
+    var tokens = oauthJson_('https://oauth2.googleapis.com/token', {
+      code: code, client_id: clientId, client_secret: clientSecret, redirect_uri: redirectUri, grant_type: 'authorization_code'
+    });
+    if (!tokens.access_token) return { ok: false, code: 'drive_link_failed', error: 'Google did not grant Drive access. Please approve the Drive permission and try again.' };
+    var identity = tokens.id_token ? verifyGoogleToken_(tokens.id_token) : null;
+    if (!identity || !identity.ok || normEmail_(identity.email) !== email)
+      return { ok: false, code: 'drive_account_mismatch', error: 'The Google Drive account must match the Google account you signed in with.' };
+    if (tokens.scope && String(tokens.scope).split(/\s+/).indexOf(DRIVE_FILE_SCOPE) < 0)
+      return { ok: false, code: 'drive_scope_missing', error: 'Google did not grant the required Drive permission. Reconnect and approve access to files created by this app.' };
+    var about;
+    try {
+      about = driveRequestWithToken_(tokens.access_token, 'get', DRIVE_API_ROOT + '/about?fields=user(emailAddress)');
+    } catch (driveError) {
+      if (String(driveError && driveError.message) === 'drive_access_required')
+        return { ok: false, code: 'drive_scope_missing', error: 'Google did not grant the required Drive permission. Reconnect and approve access to files created by this app.' };
+      throw driveError;
+    }
+    if (!about.user || normEmail_(about.user.emailAddress) !== email)
+      return { ok: false, code: 'drive_account_mismatch', error: 'The Google Drive account must match the Google account you signed in with.' };
+    var refresh = tokens.refresh_token || props_().getProperty(driveRefreshKey_(email));
+    if (!refresh) return { ok: false, code: 'drive_refresh_missing', error: 'Google did not provide ongoing Drive access. Reconnect and approve the requested permission.' };
+    props_().setProperty(driveRefreshKey_(email), refresh);
+    cache_().remove(driveAccessCacheKey_(email));
+    return { ok: true };
+  } catch (e) {
+    console.error('Google Drive connection failed: ' + String(e && e.message || e));
+    return { ok: false, code: 'drive_link_failed', error: 'Could not verify access to this Google Drive. Check the account and try again.' };
+  }
+}
+
+function driveAccessToken_(email) {
+  email = normEmail_(email);
+  var cached = cache_().get(driveAccessCacheKey_(email));
+  if (cached) return cached;
+  var refresh = props_().getProperty(driveRefreshKey_(email)), secret = driveSecret_();
+  if (!secret) throw new Error('drive_not_configured');
+  if (!refresh) throw new Error('drive_access_required');
+  var result;
+  try {
+    result = oauthJson_('https://oauth2.googleapis.com/token', {
+      client_id: googleClientId_(), client_secret: secret, refresh_token: refresh, grant_type: 'refresh_token'
+    });
+  } catch (e) {
+    if (String(e && e.message) === 'drive_invalid_grant') {
+      props_().deleteProperty(driveRefreshKey_(email));
+      cache_().remove(driveAccessCacheKey_(email));
+      throw new Error('drive_access_required');
+    }
+    if (String(e && e.message) === 'drive_not_configured') throw e;
+    throw new Error('drive_unavailable');
+  }
+  if (!result.access_token) throw new Error('drive_access_required');
+  var ttl = Math.max(60, Math.min(3000, (Number(result.expires_in) || 3600) - 60));
+  cache_().put(driveAccessCacheKey_(email), result.access_token, ttl);
+  return result.access_token;
+}
+
+function driveRequestWithToken_(accessToken, method, url, payload, contentType) {
+  var options = { method: method || 'get', headers: { Authorization: 'Bearer ' + accessToken }, muteHttpExceptions: true };
+  if (payload != null) options.payload = payload;
+  if (contentType) options.contentType = contentType;
+  var response = UrlFetchApp.fetch(url, options), status = response.getResponseCode();
+  if (status < 200 || status >= 300) {
+    var reason = '';
+    try {
+      var error = JSON.parse(response.getContentText()).error;
+      reason = error && error.errors && error.errors[0] && error.errors[0].reason || '';
+    } catch (e) {}
+    if (status === 401 || reason === 'authError') throw new Error('drive_unauthorized');
+    if (reason === 'insufficientPermissions' || reason === 'insufficientFilePermissions') throw new Error('drive_access_required');
+    if (reason === 'storageQuotaExceeded') throw new Error('drive_storage_full');
+    throw new Error('drive_api_error_' + status);
+  }
+  var text = response.getContentText();
+  if (!text) return {};
+  try { return JSON.parse(text); } catch (e) { return { _content: response.getContent() }; }
+}
+
+function driveRequest_(email, method, url, payload, contentType) {
+  try {
+    return driveRequestWithToken_(driveAccessToken_(email), method, url, payload, contentType);
+  } catch (e) {
+    if (String(e && e.message) !== 'drive_unauthorized') throw e;
+    cache_().remove(driveAccessCacheKey_(email));
+    try {
+      return driveRequestWithToken_(driveAccessToken_(email), method, url, payload, contentType);
+    } catch (retryError) {
+      if (String(retryError && retryError.message) === 'drive_unauthorized') {
+        props_().deleteProperty(driveRefreshKey_(email));
+        cache_().remove(driveAccessCacheKey_(email));
+        throw new Error('drive_access_required');
+      }
+      throw retryError;
+    }
+  }
+}
+
+function driveCreateFolder_(email, name, parentId) {
+  var metadata = { name: name, mimeType: 'application/vnd.google-apps.folder' };
+  if (parentId) metadata.parents = [parentId];
+  return driveRequest_(email, 'post', DRIVE_API_ROOT + '/files?fields=id,name,mimeType,webViewLink',
+    JSON.stringify(metadata), 'application/json; charset=UTF-8');
+}
+
+function driveFileQuery_(email, folderId, name, foldersOnly) {
+  var q = "'" + String(folderId).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "' in parents and trashed = false";
+  if (name != null) q += " and name = '" + String(name).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+  if (foldersOnly) q += " and mimeType = 'application/vnd.google-apps.folder'";
+  var all = [], pageToken = '';
+  do {
+    var url = DRIVE_API_ROOT + '/files?q=' + encodeURIComponent(q) + '&pageSize=1000&fields=nextPageToken,files(id,name,mimeType,size,webViewLink,webContentLink,trashed)';
+    if (pageToken) url += '&pageToken=' + encodeURIComponent(pageToken);
+    var response = driveRequest_(email, 'get', url);
+    all = all.concat(response.files || []);
+    pageToken = response.nextPageToken || '';
+  } while (pageToken);
+  return all;
+}
+
+function driveCreatePhoto_(email, folderId, name, bytes, mimeType) {
+  var boundary = 'll_' + randomHex_(24), metadata = JSON.stringify({ name: name, mimeType: mimeType, parents: [folderId] });
+  var head = '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + metadata +
+    '\r\n--' + boundary + '\r\nContent-Type: ' + mimeType + '\r\n\r\n';
+  var tail = '\r\n--' + boundary + '--';
+  var headBytes = Utilities.newBlob(head, 'text/plain').getBytes(), tailBytes = Utilities.newBlob(tail, 'text/plain').getBytes();
+  var body = headBytes.concat(bytes, tailBytes);
+  return driveRequest_(email, 'post', DRIVE_UPLOAD_ROOT + '/files?uploadType=multipart&fields=id,name,mimeType,size,webViewLink',
+    Utilities.newBlob(body, 'multipart/related; boundary=' + boundary), 'multipart/related; boundary=' + boundary);
+}
+
+function driveReadPhoto_(email, fileId) {
+  var data = driveRequest_(email, 'get', DRIVE_API_ROOT + '/files/' + encodeURIComponent(fileId) + '?alt=media');
+  return data._content || [];
+}
+
+function driveTrash_(email, fileId) {
+  driveRequest_(email, 'patch', DRIVE_API_ROOT + '/files/' + encodeURIComponent(fileId), JSON.stringify({ trashed: true }), 'application/json; charset=UTF-8');
+}
+
+function driveShareViewer_(email, folderId, viewerEmail) {
+  driveRequest_(email, 'post', DRIVE_API_ROOT + '/files/' + encodeURIComponent(folderId) +
+    '/permissions?sendNotificationEmail=true&fields=id', JSON.stringify({ type: 'user', role: 'reader', emailAddress: viewerEmail }),
+    'application/json; charset=UTF-8');
+  return true;
+}
+
+function connectDrive_(b, adminIdentity) {
+  if (!adminIdentity || adminIdentity === '*' || !EMAIL_RE.test(adminIdentity))
+    return fail_('forbidden', 'Sign in with the Google account that will own this Drive connection.');
+  var state = consumeDriveState_(b.state, adminIdentity, b.token);
+  if (!state) return fail_('oauth_state_invalid', 'This Google Drive request expired or was already used. Start the connection again.');
+  var result = exchangeDriveCode_(adminIdentity, b.code, state.redirectUri);
+  if (!result.ok) return fail_(result.code, result.error, false);
+  var workspace = ensurePersonalWorkspace_(adminIdentity);
+  if (!workspace.ok) return fail_(workspace.code, workspace.error, workspace.retryable);
+  log_('admin', 'drive_connected', '', adminIdentity);
+  return json_({ ok: true, driveConnected: true, folderUrl: 'https://drive.google.com/drive/folders/' + workspace.folderId });
+}
+
+function disconnectDrive_(adminIdentity) {
+  if (!adminIdentity || adminIdentity === '*' || !EMAIL_RE.test(adminIdentity))
+    return fail_('forbidden', 'Sign in with the Google account that owns this Drive connection.');
+  var key = driveRefreshKey_(adminIdentity), refresh = props_().getProperty(key);
+  cache_().remove(driveAccessCacheKey_(adminIdentity));
+  if (!refresh) return json_({ ok: true, driveConnected: false, revoked: false });
+  try {
+    var response = UrlFetchApp.fetch('https://oauth2.googleapis.com/revoke', {
+      method: 'post', payload: { token: refresh }, contentType: 'application/x-www-form-urlencoded',
+      muteHttpExceptions: true
+    });
+    if (response.getResponseCode() !== 200) {
+      console.error('Google Drive revocation returned HTTP ' + response.getResponseCode());
+      return fail_('drive_disconnect_failed', 'Google could not revoke this Drive connection. Your connection is still active; try again.', true);
+    }
+  } catch (e) {
+    console.error('Google Drive revocation failed: ' + String(e && e.message || e));
+    return fail_('drive_disconnect_failed', 'Could not reach Google to disconnect Drive. Your connection is still active; try again.', true);
+  }
+  props_().deleteProperty(key);
+  cache_().remove(driveAccessCacheKey_(adminIdentity));
+  log_('admin', 'drive_disconnected', '', adminIdentity);
+  return json_({ ok: true, driveConnected: false, revoked: true });
+}
+
 /* ===== DriveService.gs ===== */
 /** DriveService.gs: private folders. Nothing here ever makes a folder public. */
 
@@ -286,6 +552,36 @@ function thumbsRoot_() {
   var f = masterFolder_().createFolder(THUMBS_FOLDER_NAME); p.setProperty('THUMBS_ROOT_ID', f.getId()); return f;
 }
 function makePrivate_(folder) { folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE); try { folder.setShareableByEditors(false); } catch (e) {} }
+function driveIterator_(items) { var i = 0; return { hasNext: function () { return i < items.length; }, next: function () { return items[i++]; } }; }
+function driveOwnerForEvent_(ev) { return ev && ev.storageMode === 'personal' ? normEmail_(ev.ownerEmail) : ''; }
+function driveFolderById_(id, ownerEmail) {
+  if (!ownerEmail) return DriveApp.getFolderById(id);
+  return {
+    getId: function () { return id; },
+    getUrl: function () { return 'https://drive.google.com/drive/folders/' + id; },
+    createFolder: function (name) { var f = driveCreateFolder_(ownerEmail, name, id); return driveFolderById_(f.id, ownerEmail); },
+    getFoldersByName: function (name) { return driveIterator_(driveFileQuery_(ownerEmail, id, name, true).map(function (f) { return driveFolderById_(f.id, ownerEmail); })); },
+    createFile: function (blob) { var f = driveCreatePhoto_(ownerEmail, id, blob.getName(), blob.getBytes(), blob.getContentType() || 'application/octet-stream'); return driveFileById_(f.id, ownerEmail, f); },
+    getFilesByName: function (name) { return driveIterator_(driveFileQuery_(ownerEmail, id, name, false).filter(function (f) { return f.mimeType !== 'application/vnd.google-apps.folder'; }).map(function (f) { return driveFileById_(f.id, ownerEmail, f); })); },
+    getFiles: function () { return driveIterator_(driveFileQuery_(ownerEmail, id, null, false).filter(function (f) { return f.mimeType !== 'application/vnd.google-apps.folder'; }).map(function (f) { return driveFileById_(f.id, ownerEmail, f); })); },
+    setTrashed: function (value) { if (value) driveTrash_(ownerEmail, id); return this; }
+  };
+}
+function driveFileById_(id, ownerEmail, metadata) {
+  if (!ownerEmail) return DriveApp.getFileById(id);
+  var meta = metadata || null;
+  function getMeta() {
+    if (!meta) meta = driveRequest_(ownerEmail, 'get', DRIVE_API_ROOT + '/files/' + encodeURIComponent(id) + '?fields=id,name,size,mimeType,webViewLink');
+    return meta;
+  }
+  return {
+    getId: function () { return id; },
+    getName: function () { return getMeta().name || ''; },
+    getSize: function () { return Number(getMeta().size) || 0; },
+    getBlob: function () { return Utilities.newBlob(driveReadPhoto_(ownerEmail, id), getMeta().mimeType || 'application/octet-stream', getMeta().name || 'photo'); },
+    setTrashed: function (value) { if (value) driveTrash_(ownerEmail, id); return this; }
+  };
+}
 function ensureAccountWorkspace_(email) {
   email = String(email || '').trim().toLowerCase();
   if (!EMAIL_RE.test(email)) return { ok: false, code: 'bad_request', error: 'A verified Google email is required for a workspace.' };
@@ -320,16 +616,64 @@ function ensureAccountWorkspace_(email) {
     return { ok: true, folderId: account.folderId, thumbsFolderId: account.thumbsFolderId };
   } finally { try { lock.releaseLock(); } catch (e) {} }
 }
+function ensureAccountRecord_(email) {
+  email = String(email || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) return { ok: false, code: 'bad_request', error: 'A verified Google email is required for a workspace.' };
+  var lock = lockOrNull_(8000);
+  if (!lock) return { ok: false, code: 'busy', error: 'Workspace setup is busy. Please sign in again in a moment.', retryable: true };
+  try {
+    ensureDb_();
+    var row = findAccountRow_(email);
+    if (row) return { ok: true };
+    if (adminEmails_().indexOf(email) < 0) {
+      var today = new Date().toISOString().slice(0, 10), createdToday = readAll_('Accounts').filter(function (a) { return String(a.createdAt).slice(0, 10) === today; }).length;
+      if (createdToday >= MAX_NEW_WORKSPACES_PER_DAY) return { ok: false, code: 'rate_limited', error: 'Today\'s new workspace limit has been reached. Please try again tomorrow.', retryable: true };
+    }
+    appendObj_('Accounts', { email: email, folderId: '', thumbsFolderId: '', createdAt: new Date().toISOString(),
+      usedBytes: String(accountStorageUsedFromRows_(email)), storageMode: 'personal' });
+    return { ok: true };
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+function ensurePersonalWorkspace_(email) {
+  email = normEmail_(email);
+  if (!driveLinked_(email)) return { ok: false, code: 'drive_not_connected', error: 'Connect this Google account\'s Drive first.', retryable: false };
+  var account = ensureAccountRecord_(email);
+  if (!account.ok) return account;
+  try {
+    var row = findAccountRow_(email), rootId = row.obj.storageMode === 'personal' ? row.obj.folderId : '', thumbsId = row.obj.storageMode === 'personal' ? row.obj.thumbsFolderId : '';
+    if (rootId) {
+      try { driveRequest_(email, 'get', DRIVE_API_ROOT + '/files/' + encodeURIComponent(rootId) + '?fields=id'); }
+      catch (e) { rootId = ''; thumbsId = ''; }
+    }
+    if (!rootId) {
+      var roots = driveFileQuery_(email, 'root', 'LOUD LEMONS', true);
+      rootId = roots.length ? roots[0].id : driveCreateFolder_(email, 'LOUD LEMONS', '').id;
+    }
+    if (!thumbsId) {
+      var thumbs = driveFileQuery_(email, rootId, THUMBS_FOLDER_NAME, true);
+      thumbsId = thumbs.length ? thumbs[0].id : driveCreateFolder_(email, THUMBS_FOLDER_NAME, rootId).id;
+    }
+    row.obj.folderId = rootId; row.obj.thumbsFolderId = thumbsId; row.obj.storageMode = 'personal';
+    if (row.obj.usedBytes === '') row.obj.usedBytes = String(accountStorageUsedFromRows_(email));
+    writeAccountRow_(row.row, row.obj);
+    return { ok: true, folderId: rootId, thumbsFolderId: thumbsId, storageMode: 'personal', email: email };
+  } catch (e) {
+    console.error('Personal Drive workspace setup failed: ' + String(e && e.message || e));
+    return { ok: false, code: 'drive_workspace_failed', error: 'Could not create the private workspace in your Google Drive. Please reconnect and try again.', retryable: true };
+  }
+}
 function createEventFolders_(eventId, title, workspace) {
-  var parent = workspace ? DriveApp.getFolderById(workspace.folderId) : masterFolder_();
-  var thumbsParent = workspace ? DriveApp.getFolderById(workspace.thumbsFolderId) : thumbsRoot_();
+  var ownerEmail = workspace && workspace.storageMode === 'personal' ? workspace.email : '';
+  var parent = workspace ? driveFolderById_(workspace.folderId, ownerEmail) : masterFolder_();
+  var thumbsParent = workspace ? driveFolderById_(workspace.thumbsFolderId, ownerEmail) : thumbsRoot_();
   var orig = parent.createFolder(sanitizeText_(title, 60) + ' [' + eventId.slice(0, 6) + ']');
   var th = thumbsParent.createFolder(eventId);
-  makePrivate_(orig); makePrivate_(th);
+  if (!ownerEmail) { makePrivate_(orig); makePrivate_(th); }
   return { folderId: orig.getId(), thumbsFolderId: th.getId() };
 }
 /** View-only share with the couple's Google account. Drive may email them a notice. */
-function shareWithCouple_(folderId, email) {
+function shareWithCouple_(folderId, email, driveOwner) {
+  if (driveOwner) return driveShareViewer_(driveOwner, folderId, email);
   var f = DriveApp.getFolderById(folderId); f.addViewer(email);
   return f.getViewers().some(function (u) { return String(u.getEmail()).toLowerCase() === email.toLowerCase(); });
 }
@@ -410,17 +754,19 @@ function createEvent_(b, ownerEmail) {
   if (email && b.coupleEmailConfirmed !== true) return fail_('bad_request', 'Confirm that the email is the couple\'s Google account.');
 
   ownerEmail = ownerEmail || '*';
-  var workspace = null;
+  var workspace = null, storageMode = '';
   if (ownerEmail !== '*') {
-    workspace = ensureAccountWorkspace_(ownerEmail);
+    if (!driveLinked_(ownerEmail)) return fail_('drive_not_connected', 'Connect this Google account\'s Drive before creating new weddings.');
+    workspace = ensurePersonalWorkspace_(ownerEmail);
     if (!workspace.ok) return fail_(workspace.code, workspace.error, workspace.retryable);
+    storageMode = 'personal';
   }
   var eventId = randomHex_(20), folders = createEventFolders_(eventId, couple + ' - ' + title, workspace);
   var galleryKey = newGalleryKey_(), shared = false;
-  if (email) shared = shareWithCouple_(folders.folderId, email);
+  if (email) shared = shareWithCouple_(folders.folderId, email, storageMode === 'personal' ? ownerEmail : '');
   var ev = { eventId: eventId, title: title, coupleNames: couple, eventDate: b.eventDate, status: 'open', expiresAt: expires, folderId: folders.folderId,
     thumbsFolderId: folders.thumbsFolderId, uploadLimit: limit, theme: JSON.stringify(cleanTheme_(b.theme)), coupleEmail: sheetSafe_(email), shared: shared,
-    galleryKeyHash: sha256_(galleryKey), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ownerEmail: sheetSafe_(ownerEmail) };
+    galleryKeyHash: sha256_(galleryKey), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ownerEmail: sheetSafe_(ownerEmail), storageMode: storageMode };
   appendObj_('Events', ev); log_('admin', 'create_event', eventId, title);
   return json_({ ok: true, event: adminView_(parseEvent_(ev)), galleryKey: galleryKey, sharedWithCouple: shared });
 }
@@ -439,7 +785,7 @@ function updateEvent_(b) {
     var email = String(b.coupleEmail).trim();
     if (!EMAIL_RE.test(email)) return fail_('bad_request', 'Couple email is not valid.');
     if (b.coupleEmailConfirmed !== true) return fail_('bad_request', 'Confirm that the email is the couple\'s Google account.');
-    sharedNow = shareWithCouple_(o.folderId, email); o.coupleEmail = sheetSafe_(email); o.shared = sharedNow;
+    sharedNow = shareWithCouple_(o.folderId, email, o.storageMode === 'personal' ? normEmail_(o.ownerEmail) : ''); o.coupleEmail = sheetSafe_(email); o.shared = sharedNow;
   }
   o.updatedAt = new Date().toISOString(); writeEventRow_(r.row, o); log_('admin', 'update_event', o.eventId, '');
   return json_({ ok: true, event: adminView_(parseEvent_(o)), sharedWithCouple: sharedNow });
@@ -469,7 +815,8 @@ function deleteEvent_(b) {
     r = findEventRow_(b.eventId);
     if (!r || r.obj.status === 'deleted') return fail_('event_not_found', REFUSALS.event_not_found);
     if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') refreshAccountStorageLocked_(r.obj.ownerEmail);
-    [r.obj.folderId, r.obj.thumbsFolderId].forEach(function (id) { try { DriveApp.getFolderById(id).setTrashed(true); } catch (e) {} });
+    var driveOwner = driveOwnerForEvent_(r.obj);
+    [r.obj.folderId, r.obj.thumbsFolderId].forEach(function (id) { try { driveFolderById_(id, driveOwner).setTrashed(true); } catch (e) {} });
     var freed = readAll_('Uploads').filter(function (u) { return u.eventId === r.obj.eventId; }).reduce(function (sum, u) { return sum + (Number(u.bytes) || 0); }, 0);
     r.obj.status = 'deleted'; r.obj.updatedAt = new Date().toISOString(); writeEventRow_(r.row, r.obj);
     if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') changeAccountStorageLocked_(r.obj.ownerEmail, -freed);
@@ -568,7 +915,7 @@ function releaseAccountStorageLocked_(email, eventId, uid) {
 }
 function storageReservationFileExists_(eventId, uid) {
   var event = findEventRow_(eventId);
-  return !!(event && event.obj.status !== 'deleted' && fileByName_(DriveApp.getFolderById(event.obj.folderId), uid + '.jpg'));
+  return !!(event && event.obj.status !== 'deleted' && fileByName_(driveFolderById_(event.obj.folderId, driveOwnerForEvent_(event.obj)), uid + '.jpg'));
 }
 function refreshAccountStorageLocked_(email) {
   var row = findAccountRow_(email);
@@ -633,7 +980,7 @@ function upload_(b) {
 
   var committed = false;
   try {
-    var folder = DriveApp.getFolderById(ev.folderId);    // trusted folder from OUR record
+    var driveOwner = driveOwnerForEvent_(ev), folder = driveFolderById_(ev.folderId, driveOwner);    // trusted folder from OUR record
     var existing = fileByName_(folder, uid + '.jpg');    // Drive is the permanent memory; the cache can expire
     var res = existing ? recoverUpload_(ev, uid, existing, thumbBytes, b) : newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder);
     if (res.fail) return res.fail;
@@ -651,14 +998,14 @@ function recoverUpload_(ev, uid, file, thumbBytes, b) {
       if (accountEmail) refreshAccountStorageLocked_(accountEmail);
       return { body: { ok: true, duplicate: true, uid: uid } };
     }
-    var size = file.getSize();
+    var size = file.getSize(), driveOwner = driveOwnerForEvent_(ev);
     if (accountEmail) {
       var total = refreshAccountStorageLocked_(accountEmail), reservation = findStorageReservation_(accountEmail, ev.eventId, uid);
       if (total - (reservation ? Number(reservation.obj.bytes) || 0 : 0) + size > ACCOUNT_STORAGE_LIMIT_BYTES)
         return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
     }
     try {
-      var thumbId = '', tf = DriveApp.getFolderById(ev.thumbsFolderId), t0 = fileByName_(tf, uid + '.jpg');
+      var thumbId = '', tf = driveFolderById_(ev.thumbsFolderId, driveOwner), t0 = fileByName_(tf, uid + '.jpg');
       if (t0) thumbId = t0.getId();
       else if (thumbBytes) { try { thumbId = tf.createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
       appendObj_('Uploads', uploadRow_(ev, uid, file.getId(), thumbId, size, b, 'saved'));
@@ -688,7 +1035,7 @@ function newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder) {
   try {
     var file = folder.createFile(Utilities.newBlob(bytes, 'image/jpeg', uid + '.jpg'));
     var thumbId = '';
-    if (thumbBytes) { try { thumbId = DriveApp.getFolderById(ev.thumbsFolderId).createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
+    if (thumbBytes) { try { thumbId = driveFolderById_(ev.thumbsFolderId, driveOwnerForEvent_(ev)).createFile(Utilities.newBlob(thumbBytes, 'image/jpeg', uid + '.jpg')).getId(); } catch (e) { thumbId = ''; } }
     appendObj_('Uploads', uploadRow_(ev, uid, file.getId(), thumbId, bytes.length, b, 'saved'));
     adjustCounter_('bytes:' + ev.eventId, bytes.length);
     bump_('rl:p:' + ev.eventId + ':' + minuteBucket_(), 120); bump_('ss:' + sess.id + ':p', 21600);   // budgets are used up only by photos that were really saved
@@ -748,7 +1095,22 @@ function csvCell_(s) { s = sheetSafe_(String(s == null ? '' : s)); return '"' + 
 function stats_(adminScope, adminIdentity) {
   var evs = readAll_('Events').filter(function (e) { return e.status !== 'deleted' && adminOwnsEvent_(adminScope, e); }), used = null, limit = null;
   var workspaceStorage = null;
-  if (adminScope === '*') { try { used = DriveApp.getStorageUsed(); limit = DriveApp.getStorageLimit(); } catch (e) {} }
+  if (adminIdentity && adminIdentity !== '*') {
+    var linkedAccount = findAccountRow_(adminIdentity);
+    if (linkedAccount && linkedAccount.obj.storageMode === 'personal' && linkedAccount.obj.folderId && !driveLinked_(adminIdentity))
+      return fail_('drive_reconnect_required', 'Your Google Drive permission expired. Reconnect Google Drive to continue.', false);
+  }
+  if (adminIdentity && adminIdentity !== '*' && driveLinked_(adminIdentity)) {
+    var account = findAccountRow_(adminIdentity);
+    if (account && account.obj.folderId) {
+      try { driveRequest_(adminIdentity, 'get', DRIVE_API_ROOT + '/files/' + encodeURIComponent(account.obj.folderId) + '?fields=id'); }
+      catch (e) {
+        if (String(e && e.message) === 'drive_access_required') return fail_('drive_reconnect_required', 'Your Google Drive permission expired. Reconnect Google Drive to continue.', false);
+        throw e;
+      }
+    }
+  }
+  if (adminIdentity === '*') { try { used = DriveApp.getStorageUsed(); limit = DriveApp.getStorageLimit(); } catch (e) {} }
   if (adminIdentity && adminIdentity !== '*') workspaceStorage = { usedBytes: accountStorageUsed_(adminIdentity) + accountStorageReserved_(adminIdentity), limitBytes: ACCOUNT_STORAGE_LIMIT_BYTES };
   var list = evs.map(function (e) { return adminView_(parseEvent_(e)); });
   return json_({ ok: true, drive: { usedBytes: used, limitBytes: limit }, workspaceStorage: workspaceStorage, uploadsEnabled: !uploadsPaused_(), isGlobalAdmin: adminScope === '*', version: APP_VERSION,
@@ -783,7 +1145,7 @@ function gallery_(b, adminScope) {
   var page = Math.max(1, Math.floor(Number(b.page)) || 1), start = (page - 1) * GALLERY_PAGE_SIZE, slice = all.slice(start, start + GALLERY_PAGE_SIZE);
   var items = slice.map(function (u) {
     var thumb = '';
-    if (u.thumbId) { try { thumb = Utilities.base64Encode(DriveApp.getFileById(u.thumbId).getBlob().getBytes()); } catch (e) {} }
+    if (u.thumbId) { try { thumb = Utilities.base64Encode(driveFileById_(u.thumbId, driveOwnerForEvent_(ev)).getBlob().getBytes()); } catch (e) {} }
     return { uploadId: u.uploadId, name: unsheet_(u.originalName), guestName: unsheet_(u.guestName), uploadedAt: u.uploadedAt, bytes: Number(u.bytes) || 0, thumb: thumb,
       driveUrl: 'https://drive.google.com/file/d/' + u.fileId + '/view', downloadUrl: 'https://drive.google.com/uc?export=download&id=' + u.fileId };
   });
@@ -802,7 +1164,7 @@ function photo_(b, adminScope) {
   var uid = String(b.uploadId || ''); if (!UID_RE.test(uid)) return fail_('bad_request', 'Bad photo id.');
   var row = readAll_('Uploads').filter(function (u) { return u.uploadId === uid && u.eventId === a.ev.eventId; })[0];
   if (!row) return fail_('not_found', 'Photo not found.');
-  var file; try { file = DriveApp.getFileById(row.fileId); } catch (e) { return fail_('not_found', 'Photo not found.'); }
+  var file; try { file = driveFileById_(row.fileId, driveOwnerForEvent_(a.ev)); } catch (e) { return fail_('not_found', 'Photo not found.'); }
   if (file.getSize() > MAX_PHOTO_BYTES) return fail_('too_large', 'Photo is too large to send here. Use the Google Drive link.');
   return json_({ ok: true, uploadId: uid, name: unsheet_(row.originalName), mime: 'image/jpeg', data: Utilities.base64Encode(file.getBlob().getBytes()) });
 }
@@ -818,7 +1180,8 @@ function deletePhoto_(b) {
     for (var i = 1; i < v.length; i++) if (String(v[i][0]) === uid && String(v[i][1]) === r.obj.eventId) { at = i + 1; row = rowObj_(UPLOAD_COLS, v[i]); break; }
     if (!row) return fail_('not_found', 'Photo not found.');
     if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') refreshAccountStorageLocked_(r.obj.ownerEmail);
-    [row.fileId, row.thumbId].forEach(function (id) { if (id) { try { DriveApp.getFileById(id).setTrashed(true); } catch (e) {} } });
+    var driveOwner = driveOwnerForEvent_(r.obj);
+    [row.fileId, row.thumbId].forEach(function (id) { if (id) { try { driveFileById_(id, driveOwner).setTrashed(true); } catch (e) {} } });
     sheet_('Uploads').deleteRow(at);
     addToCounter_('cnt:' + r.obj.eventId, -1); addToCounter_('bytes:' + r.obj.eventId, -(Number(row.bytes) || 0));
     if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') changeAccountStorageLocked_(r.obj.ownerEmail, -(Number(row.bytes) || 0));
@@ -837,7 +1200,8 @@ function reconcile_(b) {
   try {
     var rows = readAll_('Uploads').filter(function (u) { return u.eventId === id; }), known = {}, adopted = 0;
     rows.forEach(function (u) { known[u.uploadId] = 1; });
-    var it = DriveApp.getFolderById(r.obj.folderId).getFiles(), tf = DriveApp.getFolderById(r.obj.thumbsFolderId);
+    var driveOwner = driveOwnerForEvent_(r.obj);
+    var it = driveFolderById_(r.obj.folderId, driveOwner).getFiles(), tf = driveFolderById_(r.obj.thumbsFolderId, driveOwner);
     while (it.hasNext()) {
       var f = it.next(), m = /^([a-z0-9-]{8,48})\.jpg$/.exec(f.getName());
       if (!m || known[m[1]]) continue;
@@ -903,6 +1267,9 @@ function doPost(e) {
       case 'adminLogout': adminLogout_(b.token); return json_({ ok: true });
       case 'stats': return stats_(scope, adminIdentity_(b.token));
       case 'listEvents': return listEvents_(scope);
+      case 'beginDriveConnect': return beginDriveConnect_(adminIdentity_(b.token), b.token);
+      case 'connectDrive': return connectDrive_(b, adminIdentity_(b.token));
+      case 'disconnectDrive': return disconnectDrive_(adminIdentity_(b.token));
       case 'createEvent': return createEvent_(b, adminIdentity_(b.token));
       case 'updateEvent': return updateEvent_(b);
       case 'setStatus': return setStatus_(b);
@@ -918,6 +1285,12 @@ function doPost(e) {
     }
   } catch (err) {
     console.error(String(err && err.stack || err));       // real reason stays in Apps Script logs; guests get a safe message
+    if (String(err && err.message) === 'drive_access_required')
+      return fail_('drive_reconnect_required', 'The photographer must reconnect Google Drive before this request can finish.', true);
+    if (String(err && err.message) === 'drive_not_configured')
+      return fail_('drive_not_configured', 'Google Drive access is not configured. Please contact the site owner.', false);
+    if (String(err && err.message) === 'drive_storage_full')
+      return fail_('drive_storage_full', 'The photographer\'s Google Drive is full. Free space in Drive, then retry.', true);
     return fail_('server_error', 'The server had a problem. Please try again.', true);
   }
 }
@@ -937,7 +1310,7 @@ function setupAll() {
 }
 /** EASIEST WAY for beginners: type your two values between the quotes below, save, then Run this function ONCE (see docs/SETUP.md, Part C). */
 function setupGoogleSignIn() {
-  var CLIENT_ID = '136500437411-h64022drngr36qfub9hu7rfij74j5pu8.apps.googleusercontent.com';
+  var CLIENT_ID = '136500437411-nl6asja155qqfiseioplnkfdjvhqa9jj.apps.googleusercontent.com';
   var OWNER_GOOGLE_EMAIL = 'saravanandeepak2007@gmail.com';
   setGoogleClientId(CLIENT_ID); setAdminEmails(OWNER_GOOGLE_EMAIL);
   Logger.log('Done. Google sign-in is switched on for: ' + OWNER_GOOGLE_EMAIL);

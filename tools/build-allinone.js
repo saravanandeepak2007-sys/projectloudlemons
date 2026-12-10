@@ -1,7 +1,7 @@
 /* Builds backend/ALL_IN_ONE.gs (the single file you paste into Apps Script) from the module files.
    Run:  node tools/build-allinone.js        Check only:  node tools/build-allinone.js --check */
 const fs = require('fs'), path = require('path');
-const ORDER = ['Config', 'Security', 'Auth', 'Abuse', 'SheetService', 'DriveService', 'Events', 'Uploads', 'Wishes', 'Admin', 'Code'];
+const ORDER = ['Config', 'Security', 'Auth', 'Abuse', 'SheetService', 'DriveOAuth', 'DriveService', 'Events', 'Uploads', 'Wishes', 'Admin', 'Code'];
 const dir = path.join(__dirname, '..', 'backend');
 function build() { return ORDER.map(n => '/* ===== ' + n + '.gs ===== */\n' + fs.readFileSync(path.join(dir, n + '.gs'), 'utf8').replace(/\s+$/, '') + '\n').join('\n'); }
 const target = path.join(dir, 'ALL_IN_ONE.gs');

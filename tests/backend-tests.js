@@ -22,7 +22,7 @@ test('setupAll makes database tabs, master + thumbs folders, shows passphrase on
   e.logs.length = 0; e.ctx.setupAll(); assert.ok(!e.logs.join('').match(/[a-f0-9]{6}-[a-f0-9]{6}-/), 'second run must not reveal a passphrase'); });
 test('passphrase, tokens and the guest-ticket secret are never in readable form where they should not be', () => { const e = boot(); assert.ok(!JSON.stringify(e.props).includes(e.pass)); assert.ok(!JSON.stringify(e.cacheStore).includes(e.token)); assert.ok(!JSON.stringify(e.cacheStore).includes(e.props.SERVER_SECRET)); });
 test('every admin action refuses without a valid token', () => { const e = boot(); const ev = mkEvent(e);
-  ['stats', 'listEvents', 'createEvent', 'updateEvent', 'setStatus', 'deleteEvent', 'reissueGalleryKey', 'reconcile', 'wishes', 'exportWishes', 'emergencyStop', 'resume', 'adminLogout'].forEach(a => {
+  ['stats', 'listEvents', 'createEvent', 'updateEvent', 'setStatus', 'deleteEvent', 'reissueGalleryKey', 'reconcile', 'wishes', 'exportWishes', 'emergencyStop', 'resume', 'adminLogout', 'beginDriveConnect', 'connectDrive', 'disconnectDrive'].forEach(a => {
     ['', 'nope', 'a'.repeat(48), e.token.toUpperCase()].forEach(t => assert.eq(e.post({ action: a, token: t, eventId: ev.event.eventId }).code, 'unauthorized', a + ' with token "' + t.slice(0, 6) + '"')); });
   assert.ok(e.get().ok && e.props.EMERGENCY_STOP === 'false', 'emergencyStop must not have worked'); });
 test('logout kills the token', () => { const e = boot(); assert.ok(e.post({ action: 'adminLogout', token: e.token }).ok); assert.eq(e.post({ action: 'stats', token: e.token }).code, 'unauthorized'); });
@@ -248,13 +248,45 @@ test('V3-4 secrets use every random bit: no fixed digits (gallery key = 128 real
 test('V3-5 wrong-guess slowdown is bounded: at most 1 s per request and no sleeping at all once 30 recent guesses failed (cannot tie up Apps Script)', () => { const e = boot(); e.sleeps.length = 0;
   for (let i = 0; i < 120; i++) e.post({ action: 'adminLogin', passphrase: 'x' }); assert.ok(Math.max(...e.sleeps) <= 1000 && e.sleeps.length === 30, 'sleeps: ' + e.sleeps.length);
   assert.ok(e.post({ action: 'adminLogin', passphrase: e.pass }).ok, 'real admin still signs in after 120 wrong guesses'); });
-test('V3-6 backend source contains only plain ASCII (no invisible characters that copy/paste can drop)', () => { ['Config', 'Security', 'Auth', 'Abuse', 'SheetService', 'DriveService', 'Events', 'Uploads', 'Wishes', 'Admin', 'Code'].forEach(n => { const t = fs.readFileSync(path.join(__dirname, '../backend', n + '.gs'), 'utf8'); const m = /[^\x00-\x7F]/.exec(t); assert.ok(!m, n + '.gs has non-ASCII char U+' + (m && m[0].charCodeAt(0).toString(16))); }); });
+test('V3-6 backend source contains only plain ASCII (no invisible characters that copy/paste can drop)', () => { ['Config', 'Security', 'Auth', 'Abuse', 'SheetService', 'DriveService', 'DriveOAuth', 'Events', 'Uploads', 'Wishes', 'Admin', 'Code'].forEach(n => { const t = fs.readFileSync(path.join(__dirname, '../backend', n + '.gs'), 'utf8'); const m = /[^\x00-\x7F]/.exec(t); assert.ok(!m, n + '.gs has non-ASCII char U+' + (m && m[0].charCodeAt(0).toString(16))); }); });
 test('V3-6b sanitizer still removes zero-width and bidi characters', () => { const e = boot(); assert.eq(e.ctx.sanitizeText_('a​b‮c﻿d⁦e', 50), 'abcde'); });
 /* ===================== v3: Google sign-in, couple access, photo fetch, delete ===================== */
 const CID = '123456789-testclient.apps.googleusercontent.com';
-function bootG(extra) { const e = boot(); e.ctx.setGoogleClientId(CID); e.ctx.setAdminEmails('Owner@Gmail.com'); return e; }
+const OAUTH_ORIGIN = 'https://saravanandeepak2007-sys.github.io';
+function bootG(extra) { const e = boot(extra); e.ctx.setGoogleClientId(CID); e.ctx.setGoogleOAuthRedirectUri(OAUTH_ORIGIN); e.ctx.setAdminEmails('Owner@Gmail.com'); return e; }
 const glogin = (e, email, over) => e.post({ action: 'googleLogin', idToken: e.mkIdToken(email, over) });
+function beginDrive(e, login) { return e.post({ action: 'beginDriveConnect', token: login.token }); }
+function connectDrive(e, email, login) {
+  e.props.GOOGLE_CLIENT_SECRET = 'test-client-secret-that-is-long-enough';
+  login = login || glogin(e, email);
+  const started = beginDrive(e, login);
+  return e.post({ action: 'connectDrive', token: login.token, state: started.state, code: e.driveCodeFor(email) });
+}
 test('G1 config tells the page the client id (public, not secret) and nothing else', () => { const e = bootG(); const c = e.get({ action: 'config' }); assert.eq(Object.keys(c).sort(), ['googleClientId', 'ok', 'version']); assert.eq(c.googleClientId, CID); });
+test('G1b Drive OAuth state is bound to the admin session, expires, and can be consumed only once', () => {
+  const e = bootG(), a = glogin(e, 'state-a@gmail.com'), b = glogin(e, 'state-b@gmail.com');
+  e.props.GOOGLE_CLIENT_SECRET = 'test-client-secret-that-is-long-enough';
+  assert.eq(beginDrive(e, { token: e.token }).code, 'forbidden', 'passphrase/global identity cannot be linked as a photographer');
+  const state = beginDrive(e, a).state, code = e.driveCodeFor('state-a@gmail.com');
+  assert.ok(/^[a-f0-9]{64}$/.test(state));
+  assert.eq(e.post({ action: 'connectDrive', token: b.token, state, code }).code, 'oauth_state_invalid', 'a different admin session cannot consume state');
+  assert.eq(e.post({ action: 'connectDrive', token: a.token, state: 'f'.repeat(64), code }).code, 'oauth_state_invalid', 'unknown state refused');
+  const connected = e.post({ action: 'connectDrive', token: a.token, state, code });
+  assert.ok(connected.ok);
+  assert.eq(e.post({ action: 'connectDrive', token: a.token, state, code: e.driveCodeFor('state-a@gmail.com') }).code, 'oauth_state_invalid', 'state replay refused');
+  assert.eq(e.oauthRequests.find(x => x.payload.grant_type === 'authorization_code').payload.redirect_uri, OAUTH_ORIGIN);
+  const expired = beginDrive(e, a).state;
+  e.advance(601000);
+  assert.eq(e.post({ action: 'connectDrive', token: a.token, state: expired, code: e.driveCodeFor('state-a@gmail.com') }).code, 'oauth_state_invalid');
+});
+test('G1c Drive permission is verified before a refresh token is stored', () => {
+  const e = bootG({ driveScope: 'openid email' }), login = glogin(e, 'scope-owner@gmail.com');
+  e.props.GOOGLE_CLIENT_SECRET = 'test-client-secret-that-is-long-enough';
+  const state = beginDrive(e, login).state;
+  const denied = e.post({ action: 'connectDrive', token: login.token, state, code: e.driveCodeFor('scope-owner@gmail.com') });
+  assert.eq(denied.code, 'drive_scope_missing');
+  assert.ok(!e.props[e.ctx.driveRefreshKey_('scope-owner@gmail.com')], 'insufficient authorization is not stored');
+});
 test('G2 owner e-mail signs in with Google -> admin token that really works; no passphrase involved', () => { const e = bootG(); const r = glogin(e, 'owner@gmail.com'); assert.ok(r.ok && r.role === 'admin' && /^[a-f0-9]{48}$/.test(r.token));
   assert.ok(e.post({ action: 'stats', token: r.token }).ok); assert.ok(!JSON.stringify(e.cacheStore).includes(r.token), 'only a hash of the token is stored'); });
 test('G3 couple e-mail (the one on a wedding) gets a couple token: can open its own gallery but not admin actions', () => { const e = bootG(); const A = mkEvent(e, { coupleEmail: 'Asha@Gmail.com', coupleEmailConfirmed: true }), B = mkEvent(e);
@@ -268,26 +300,52 @@ test('G4 new Google accounts are provisioned; unverified, wrong-client, expired,
   assert.eq(glogin(e, 'asha@gmail.com', { exp: 100 }).code, 'unauthorized'); assert.eq(glogin(e, 'asha@gmail.com', { iss: 'https://evil.example' }).code, 'unauthorized');
   const forged = e.mkIdToken('owner@gmail.com'); delete e.tokenInfo[forged]; assert.eq(e.post({ action: 'googleLogin', idToken: forged }).code, 'unauthorized', 'Google says it is not valid');
   ['', 'abc', 'a.b.c', 123, null, 'x'.repeat(5000)].forEach(t => assert.eq(e.post({ action: 'googleLogin', idToken: t }).code, 'unauthorized')); });
-test('G13 each Google account gets an idempotent private workspace and cannot access another account wedding', () => {
+test('G13 Google accounts connect isolated personal Drives and cannot access another account wedding', () => {
   const e = bootG(), a = glogin(e, 'photo-a@gmail.com'), b = glogin(e, 'photo-b@gmail.com');
+  const legacy = mkEvent(e);
+  assert.eq(legacy.event.storageMode || '', '', 'existing/passphrase wedding remains on legacy service Drive');
+  const legacyFolderId = legacy.event.folderId;
   assert.ok(a.ok && a.role === 'admin' && b.ok && b.role === 'admin');
+  assert.ok(!a.driveConnected && !b.driveConnected);
+  assert.ok(connectDrive(e, 'photo-a@gmail.com', a).ok && connectDrive(e, 'photo-b@gmail.com', b).ok);
   const aWorkspace = e.sheetRows('Accounts').find(r => r[0] === 'photo-a@gmail.com'), bWorkspace = e.sheetRows('Accounts').find(r => r[0] === 'photo-b@gmail.com');
   assert.ok(aWorkspace && bWorkspace && aWorkspace[1] !== bWorkspace[1] && aWorkspace[2] !== bWorkspace[2]);
-  assert.eq(e.folders[aWorkspace[1]]._sharing, 'PRIVATE/NONE'); assert.eq(e.folders[bWorkspace[1]]._sharing, 'PRIVATE/NONE');
+  assert.eq(e.driveFiles[aWorkspace[1]].owner, 'photo-a@gmail.com'); assert.eq(e.driveFiles[bWorkspace[1]].owner, 'photo-b@gmail.com');
   const create = (token, names) => e.post({ action: 'createEvent', token, title: 'Wedding', coupleNames: names, eventDate: '2026-12-20' });
   const weddingA = create(a.token, 'A'), weddingB = create(b.token, 'B');
   assert.ok(weddingA.ok && weddingB.ok);
-  assert.ok(e.folders[aWorkspace[1]]._children.includes(e.folders[weddingA.event.folderId]), 'wedding files live under account A workspace');
-  assert.ok(e.folders[bWorkspace[1]]._children.includes(e.folders[weddingB.event.folderId]), 'wedding files live under account B workspace');
+  const firstGuestUpload = up(e, { event: weddingA.event }, { uid: 'offline-guest-aaaa1111' });
+  assert.ok(firstGuestUpload.ok, 'guest upload succeeds without a photographer token/session');
+  assert.eq(e.driveFiles[e.sheetRows('Uploads').find(r => r[0] === 'offline-guest-aaaa1111')[2]].owner, 'photo-a@gmail.com');
+  e.advance(55 * MIN);
+  assert.ok(up(e, { event: weddingA.event }, { uid: 'offline-guest-bbbb2222' }).ok, 'guest upload refreshes the photographer token while the photographer is offline');
+  assert.ok(e.oauthRequests.some(x => x.payload.grant_type === 'refresh_token'));
+  assert.eq(e.driveFiles[weddingA.event.folderId].owner, 'photo-a@gmail.com'); assert.eq(e.driveFiles[weddingA.event.folderId].parentId, aWorkspace[1]);
+  assert.eq(e.driveFiles[weddingB.event.folderId].owner, 'photo-b@gmail.com'); assert.eq(e.driveFiles[weddingB.event.folderId].parentId, bWorkspace[1]);
   assert.eq(e.post({ action: 'listEvents', token: a.token }).events.map(x => x.eventId), [weddingA.event.eventId]);
   assert.eq(e.post({ action: 'stats', token: b.token }).totals.events, 1);
   assert.eq(e.post({ action: 'updateEvent', token: a.token, eventId: weddingB.event.eventId, title: 'Stolen' }).code, 'event_not_found');
   assert.eq(e.post({ action: 'gallery', token: b.token, eventId: weddingA.event.eventId }).code, 'unauthorized');
   assert.eq(e.post({ action: 'emergencyStop', token: a.token }).code, 'forbidden');
   assert.eq(e.props.EMERGENCY_STOP, 'false', 'tenant cannot change the global upload stop');
+  assert.eq(e.folders[legacyFolderId].getId(), legacyFolderId, 'legacy wedding storage is unchanged');
   const again = glogin(e, 'photo-a@gmail.com');
-  assert.ok(again.ok && e.sheetRows('Accounts').filter(r => r[0] === 'photo-a@gmail.com').length === 1);
-  assert.eq(e.post({ action: 'listEvents', token: e.token }).events.length, 2, 'global owner retains access to all accounts');
+  assert.ok(again.ok && again.driveConnected && e.sheetRows('Accounts').filter(r => r[0] === 'photo-a@gmail.com').length === 1);
+  assert.eq(e.post({ action: 'listEvents', token: e.token }).events.length, 3, 'global owner retains access to legacy and account weddings');
+});
+test('G17 Drive authorization must match the signed-in account and never returns OAuth tokens to the browser', () => {
+  const e = bootG(), login = glogin(e, 'linked@gmail.com');
+  e.props.GOOGLE_CLIENT_SECRET = 'test-client-secret-that-is-long-enough';
+  const mismatchState = beginDrive(e, login).state;
+  const mismatch = e.post({ action: 'connectDrive', token: login.token, state: mismatchState, code: e.driveCodeFor('other@gmail.com') });
+  assert.eq(mismatch.code, 'drive_account_mismatch');
+  assert.ok(!e.props[e.ctx.driveRefreshKey_('linked@gmail.com')], 'mismatched refresh token was not stored');
+  const connectedState = beginDrive(e, login).state;
+  const connected = e.post({ action: 'connectDrive', token: login.token, state: connectedState, code: e.driveCodeFor('linked@gmail.com') });
+  assert.ok(connected.ok && connected.driveConnected);
+  assert.ok(!JSON.stringify(connected).includes('refresh:') && !JSON.stringify(connected).includes('access:'));
+  assert.eq(e.props[e.ctx.driveRefreshKey_('linked@gmail.com')], 'refresh:linked@gmail.com');
+  assert.ok(!JSON.stringify(e.props).includes('access:'));
 });
 test('G14 workspace creation is capped at 25 new accounts per day, while repeat sign-in is idempotent', () => {
   const e = bootG(), emails = [];
@@ -301,6 +359,7 @@ test('G14 workspace creation is capped at 25 new accounts per day, while repeat 
 });
 test('G15 account photo storage is capped at 1 GB and deleted photos release the quota', () => {
   const e = bootG(), login = glogin(e, 'storage-owner@gmail.com');
+  assert.ok(connectDrive(e, 'storage-owner@gmail.com', login).ok);
   const limit = e.ctx.ACCOUNT_STORAGE_LIMIT_BYTES;
   const made = e.post({ action: 'createEvent', token: login.token, title: 'Wedding', coupleNames: 'A & B', eventDate: '2026-12-20' });
   assert.ok(made.ok);
@@ -318,12 +377,13 @@ test('G15 account photo storage is capped at 1 GB and deleted photos release the
 });
 test('G16 upload recovery consumes only its matching storage reservation', () => {
   const e = bootG(), login = glogin(e, 'recovery-owner@gmail.com');
+  assert.ok(connectDrive(e, 'recovery-owner@gmail.com', login).ok);
   const made = e.post({ action: 'createEvent', token: login.token, title: 'Wedding', coupleNames: 'A & B', eventDate: '2026-12-20' });
   assert.ok(made.ok);
   const id = 'recovered-upload-1', eventId = made.event.eventId;
   e.ctx.appendObj_('StorageReservations', { email: 'recovery-owner@gmail.com', eventId, uploadId: id, bytes: 800, createdAt: new Date().toISOString() });
   const fileBytes = Array.from(jpeg(800), b => b > 127 ? b - 256 : b);
-  e.folders[made.event.folderId].createFile(e.ctx.Utilities.newBlob(fileBytes, 'image/jpeg', id + '.jpg'));
+  e.driveSeedFile('recovery-owner@gmail.com', made.event.folderId, id + '.jpg', fileBytes);
   const recovered = up(e, { event: made.event }, { uid: id });
   assert.ok(recovered.ok && recovered.repaired);
   assert.eq(rows(e, 'Uploads'), 1);
@@ -340,13 +400,61 @@ test('G16 upload recovery consumes only its matching storage reservation', () =>
   assert.eq(e.ctx.accountStorageReserved_('recovery-owner@gmail.com'), 0);
   assert.eq(e.ctx.accountStorageUsed_('recovery-owner@gmail.com'), 1600);
 });
+test('G18 revoked Drive access returns a clear retryable response without consuming upload reservation', () => {
+  const e = bootG(), email = 'revoked-owner@gmail.com', login = glogin(e, email);
+  assert.ok(connectDrive(e, email, login).ok);
+  const made = e.post({ action: 'createEvent', token: login.token, title: 'Wedding', coupleNames: 'A & B', eventDate: '2026-12-20' });
+  assert.ok(made.ok);
+  e.driveRevoke(email);
+  const failed = up(e, { event: made.event });
+  assert.eq(failed.code, 'drive_reconnect_required');
+  assert.ok(failed.retryable && /reconnect Google Drive/i.test(failed.error));
+  assert.eq(e.ctx.accountStorageReserved_(email), 0);
+  assert.eq(rows(e, 'Uploads'), 0);
+  assert.eq(e.post({ action: 'stats', token: login.token }).code, 'drive_reconnect_required');
+  assert.ok(!e.props[e.ctx.driveRefreshKey_(email)], 'invalid_grant clears the unusable refresh credential');
+});
+test('G19 disconnect revokes only the signed-in account token and preserves its Drive files and wedding records', () => {
+  const e = bootG(), login = glogin(e, 'disconnect-owner@gmail.com');
+  assert.ok(connectDrive(e, 'disconnect-owner@gmail.com', login).ok);
+  const made = e.post({ action: 'createEvent', token: login.token, title: 'Wedding', coupleNames: 'A & B', eventDate: '2026-12-20' });
+  assert.ok(made.ok);
+  const folderId = made.event.folderId, refreshKey = e.ctx.driveRefreshKey_('disconnect-owner@gmail.com');
+  const result = e.post({ action: 'disconnectDrive', token: login.token });
+  assert.ok(result.ok && !result.driveConnected && result.revoked);
+  assert.ok(!e.props[refreshKey]);
+  assert.ok(e.driveFiles[folderId] && !e.driveFiles[folderId].trashed, 'disconnect does not delete data');
+  assert.ok(e.sheetRows('Events').some(r => r[0] === made.event.eventId), 'wedding record remains');
+  assert.eq(e.post({ action: 'createEvent', token: login.token, title: 'Blocked', coupleNames: 'A & B', eventDate: '2026-12-20' }).code, 'drive_not_connected');
+  const repeated = e.post({ action: 'disconnectDrive', token: login.token });
+  assert.ok(repeated.ok && !repeated.driveConnected && !repeated.revoked, 'already-absent credentials are locally disconnected without claiming another Google revocation');
+});
+test('G20 transient personal-Drive API failure releases the reservation and guest retry succeeds once', () => {
+  let unavailable = false;
+  const e = bootG({ failDriveRequest: () => unavailable }), email = 'retry-owner@gmail.com', login = glogin(e, email);
+  assert.ok(connectDrive(e, email, login).ok);
+  const made = e.post({ action: 'createEvent', token: login.token, title: 'Retry wedding', coupleNames: 'A & B', eventDate: '2026-12-20' });
+  assert.ok(made.ok);
+  const id = 'drive-api-retry-aaaa1111';
+  unavailable = true;
+  const failed = up(e, { event: made.event }, { uid: id });
+  assert.eq(failed.code, 'server_error');
+  assert.ok(failed.retryable);
+  assert.eq(e.ctx.accountStorageReserved_(email), 0);
+  assert.eq(rows(e, 'Uploads'), 0);
+  unavailable = false;
+  const retried = up(e, { event: made.event }, { uid: id });
+  assert.ok(retried.ok);
+  assert.eq(rows(e, 'Uploads'), 1);
+  assert.eq(e.ctx.accountStorageUsed_(email), 800);
+});
 test('G5 garbage tokens never reach Google (no quota burn); real-looking ones are rate-limited', () => { const e = bootG(); const before = e.fetchLog.length;
   for (let i = 0; i < 50; i++) e.post({ action: 'googleLogin', idToken: 'junk' + i + '.' + 'a'.repeat(20) + '.' + 'b'.repeat(20) }); assert.eq(e.fetchLog.length, before, 'no Google calls for junk');
   let lim = 0; for (let i = 0; i < 80; i++) { const r = glogin(e, 'owner@gmail.com'); if (r.code === 'rate_limited') lim++; } assert.ok(lim >= 15 && e.fetchLog.length <= 61, 'limited: ' + lim + ' calls ' + e.fetchLog.length); });
 test('G6 Google unreachable -> retryable error, not a login; sign-in not set up -> clear message', () => { const e = bootG(); const e2 = createEnv({ googleDown: true }); e2.setup(); e2.ctx.setGoogleClientId(CID); e2.ctx.setAdminEmails('owner@gmail.com');
   const r = e2.post({ action: 'googleLogin', idToken: e2.mkIdToken('owner@gmail.com') }); assert.ok(!r.ok && r.code === 'server_error' && r.retryable === true);
   const e3 = boot(); assert.eq(e3.post({ action: 'googleLogin', idToken: e3.mkIdToken('x@gmail.com') }).code, 'not_setup'); assert.eq(e3.get({ action: 'config' }).googleClientId, ''); });
-test('G7 setup helpers validate their input', () => { const e = boot(); let t = 0; try { e.ctx.setGoogleClientId('nope'); } catch (x) { t++; } try { e.ctx.setAdminEmails('not an email'); } catch (x) { t++; } assert.eq(t, 2); });
+test('G7 setup helpers validate their input', () => { const e = boot(); let t = 0; try { e.ctx.setGoogleClientId('nope'); } catch (x) { t++; } try { e.ctx.setAdminEmails('not an email'); } catch (x) { t++; } try { e.ctx.setGoogleOAuthRedirectUri('http://bad.example/path'); } catch (x) { t++; } assert.eq(t, 3); });
 test('G8 couple wishes: readable with the gallery key or couple token, clean text, newest first; refused otherwise; guests cannot read', () => { const e = bootG(); const ev = mkEvent(e, { coupleEmail: 'asha@gmail.com', coupleEmailConfirmed: true }), id = ev.event.eventId;
   wish(e, ev, { guestName: 'A', message: '=SUM(1)' }); wish(e, ev, { guestName: 'B', message: 'Second' });
   const k = e.post({ action: 'galleryWishes', eventId: id, galleryKey: ev.galleryKey }); assert.ok(k.ok); assert.eq(k.wishes.map(w => w.guestName), ['B', 'A']); assert.eq(k.wishes[1].message, '=SUM(1)', 'apostrophe guard not shown'); assert.ok(!('wishId' in k.wishes[0]));
@@ -365,5 +473,5 @@ test('D1 admin can delete one photo: gone from Drive (bin), sheet, counters and 
 test('D2 a photo cannot be deleted through another event', () => { const e = bootG(); const A = mkEvent(e), B = mkEvent(e); const u = uid(); up(e, A, { uid: u }); assert.eq(adm(e, 'deletePhoto', { eventId: B.event.eventId, uploadId: u }).code, 'not_found'); assert.eq(rows(e, 'Uploads'), 1); });
 test('G11 logout works for couple tokens too', () => { const e = bootG(); const ev = mkEvent(e, { coupleEmail: 'asha@gmail.com', coupleEmailConfirmed: true }); const c = glogin(e, 'asha@gmail.com'); assert.ok(e.post({ action: 'logout', token: c.token }).ok); assert.eq(e.post({ action: 'gallery', eventId: ev.event.eventId, token: c.token }).code, 'unauthorized'); });
 
-test('G12 setupGoogleSignIn configures the Deepak owner account', () => { const e = boot(); e.ctx.setupGoogleSignIn(); assert.eq(e.get({ action: 'config' }).googleClientId, '136500437411-h64022drngr36qfub9hu7rfij74j5pu8.apps.googleusercontent.com'); assert.eq(e.props.ADMIN_EMAILS, 'saravanandeepak2007@gmail.com'); });
+test('G12 setupGoogleSignIn configures the provided OAuth client and Deepak owner account', () => { const e = boot(); e.ctx.setupGoogleSignIn(); assert.eq(e.get({ action: 'config' }).googleClientId, '136500437411-nl6asja155qqfiseioplnkfdjvhqa9jj.apps.googleusercontent.com'); assert.eq(e.props.ADMIN_EMAILS, 'saravanandeepak2007@gmail.com'); });
 run('BACKEND (local stand-in for Google, real .gs code)').then(f => process.exit(f ? 1 : 0));

@@ -40,9 +40,12 @@ test('photos upload one per request; per-photo progress counts up to 100%; queue
 test('concurrency is limited (never more than 2 at once)', async () => { const e = fresh(); const u = mk(e.id, { concurrency: 2 }); net.latency = 15; await u.add(Array.from({ length: 8 }, (_, i) => photo(600, i + 1)), 'G'); await u.idle(); assert.eq(net.maxInflight, 2); assert.eq(filesIn({ ev: e.ev, folders: cur.folders }).length, 8); });
 test('large photo (3.5 MB) survives base64 + transfer intact', async () => { const e = fresh(); const u = mk(e.id); await u.add([photo(3.5 * 1024 * 1024, 7)], 'G'); const s = await u.idle(); assert.eq(s.done, 1); assert.eq(filesIn({ ev: e.ev, folders: cur.folders })[0].getSize(), 3.5 * 1024 * 1024); });
 test('REFRESH: queued photos survive a page reload and upload afterwards', async () => {
-  const e = fresh(); net.down = true; let u = mk(e.id, { maxTries: 99 }); await u.add([photo(600, 1), photo(600, 2), photo(600, 3)], 'Meena');
+  const e = fresh(); net.down = true; let u = mk(e.id, { maxTries: 99, baseDelayMs: 1000, maxDelayMs: 1000 }); await u.add([photo(600, 1), photo(600, 2), photo(600, 3)], 'Meena');
   assert.ok(await waitForIdbCount(e.id, 3), 'all three photos reach IndexedDB before refresh');
+  const settledBy = Date.now() + 1000;
+  while (Date.now() < settledBy && (u.snapshot().sending || !u.snapshot().items.every(i => i.tries > 0))) await sleep(5);
   assert.eq(await inIdb(e.id), 3, 'still stored while offline'); assert.ok(u.snapshot().items.every(i => i.status !== 'failed'));
+  assert.eq(u.snapshot().sending, 0, 'old page has no in-flight request when the refreshed page resumes the queue');
   u.stop(); u = null; const reborn = mk(e.id); assert.eq(reborn.snapshot().total, 0, 'new page starts empty in memory'); assert.eq(await reborn.resume(), 3, 'resume finds the 3 saved photos');
   net.down = false; const s = await reborn.idle(); assert.eq(s.done, 3); assert.eq(filesIn({ ev: e.ev, folders: cur.folders }).length, 3); assert.eq(await inIdb(e.id), 0); });
 test('automatic retry after a network failure, with growing waits', async () => { const e = fresh(); net.down = true; const u = mk(e.id, { maxTries: 99, baseDelayMs: 40, maxDelayMs: 1000 });

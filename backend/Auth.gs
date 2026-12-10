@@ -1,4 +1,4 @@
-/** Auth.gs: Google sign-in creates a private owner workspace for new accounts, or grants couple access where linked.
+/** Auth.gs: Google sign-in creates a private photographer account, or grants couple access where linked.
  *
  *  How it works: the page gets a Google ID token (a signed proof of who the person is) from Google's own sign-in button
  *  and sends it here. We ask Google to verify it (tokeninfo), check that it was made for OUR client id, and then hand back
@@ -42,19 +42,23 @@ function eventsForEmail_(email) {
 function googleLogin_(b) {
   var v = verifyGoogleToken_(b.idToken);
   if (!v.ok) return fail_(v.code, v.msg, v.retryable);
-  var workspace = ensureAccountWorkspace_(v.email);
-  if (!workspace.ok) return fail_(workspace.code, workspace.error, workspace.retryable);
-  var token;
   if (adminEmails_().indexOf(v.email) >= 0) {
-    token = randomHex_(48); cache_().put('tok:' + sha256_(token), '*:' + v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_admin', '', v.email);
-    return json_({ ok: true, role: 'admin', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+    var adminRecord = ensureAccountRecord_(v.email);
+    if (!adminRecord.ok) return fail_(adminRecord.code, adminRecord.error, adminRecord.retryable);
+    var token = randomHex_(48);
+    cache_().put('tok:' + sha256_(token), '*:' + v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_admin', '', v.email);
+    return json_({ ok: true, role: 'admin', token: token, email: v.email, driveConnected: driveLinked_(v.email), expiresInSec: TOKEN_TTL_SEC });
   }
   if (eventsForEmail_(v.email).length) {
-    token = randomHex_(48); cache_().put('ctok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('couple', 'google_login_couple', '', v.email);
-    return json_({ ok: true, role: 'couple', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+    var coupleToken = randomHex_(48);
+    cache_().put('ctok:' + sha256_(coupleToken), v.email, TOKEN_TTL_SEC); log_('couple', 'google_login_couple', '', v.email);
+    return json_({ ok: true, role: 'couple', token: coupleToken, email: v.email, driveConnected: false, expiresInSec: TOKEN_TTL_SEC });
   }
-  token = randomHex_(48); cache_().put('tok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_workspace', '', v.email);
-  return json_({ ok: true, role: 'admin', token: token, email: v.email, expiresInSec: TOKEN_TTL_SEC });
+  var account = ensureAccountRecord_(v.email);
+  if (!account.ok) return fail_(account.code, account.error, account.retryable);
+  var token = randomHex_(48);
+  cache_().put('tok:' + sha256_(token), v.email, TOKEN_TTL_SEC); log_('admin', 'google_login_workspace', '', v.email);
+  return json_({ ok: true, role: 'admin', token: token, email: v.email, driveConnected: driveLinked_(v.email), expiresInSec: TOKEN_TTL_SEC });
 }
 /** The couple's e-mail for a valid couple token, otherwise '' */
 function coupleEmailOf_(token) { return (typeof token === 'string' && /^[a-f0-9]{48}$/.test(token)) ? (cache_().get('ctok:' + sha256_(token)) || '') : ''; }

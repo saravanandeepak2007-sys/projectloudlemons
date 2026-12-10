@@ -72,17 +72,19 @@ function createEvent_(b, ownerEmail) {
   if (email && b.coupleEmailConfirmed !== true) return fail_('bad_request', 'Confirm that the email is the couple\'s Google account.');
 
   ownerEmail = ownerEmail || '*';
-  var workspace = null;
+  var workspace = null, storageMode = '';
   if (ownerEmail !== '*') {
-    workspace = ensureAccountWorkspace_(ownerEmail);
+    if (!driveLinked_(ownerEmail)) return fail_('drive_not_connected', 'Connect this Google account\'s Drive before creating new weddings.');
+    workspace = ensurePersonalWorkspace_(ownerEmail);
     if (!workspace.ok) return fail_(workspace.code, workspace.error, workspace.retryable);
+    storageMode = 'personal';
   }
   var eventId = randomHex_(20), folders = createEventFolders_(eventId, couple + ' - ' + title, workspace);
   var galleryKey = newGalleryKey_(), shared = false;
-  if (email) shared = shareWithCouple_(folders.folderId, email);
+  if (email) shared = shareWithCouple_(folders.folderId, email, storageMode === 'personal' ? ownerEmail : '');
   var ev = { eventId: eventId, title: title, coupleNames: couple, eventDate: b.eventDate, status: 'open', expiresAt: expires, folderId: folders.folderId,
     thumbsFolderId: folders.thumbsFolderId, uploadLimit: limit, theme: JSON.stringify(cleanTheme_(b.theme)), coupleEmail: sheetSafe_(email), shared: shared,
-    galleryKeyHash: sha256_(galleryKey), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ownerEmail: sheetSafe_(ownerEmail) };
+    galleryKeyHash: sha256_(galleryKey), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ownerEmail: sheetSafe_(ownerEmail), storageMode: storageMode };
   appendObj_('Events', ev); log_('admin', 'create_event', eventId, title);
   return json_({ ok: true, event: adminView_(parseEvent_(ev)), galleryKey: galleryKey, sharedWithCouple: shared });
 }
@@ -101,7 +103,7 @@ function updateEvent_(b) {
     var email = String(b.coupleEmail).trim();
     if (!EMAIL_RE.test(email)) return fail_('bad_request', 'Couple email is not valid.');
     if (b.coupleEmailConfirmed !== true) return fail_('bad_request', 'Confirm that the email is the couple\'s Google account.');
-    sharedNow = shareWithCouple_(o.folderId, email); o.coupleEmail = sheetSafe_(email); o.shared = sharedNow;
+    sharedNow = shareWithCouple_(o.folderId, email, o.storageMode === 'personal' ? normEmail_(o.ownerEmail) : ''); o.coupleEmail = sheetSafe_(email); o.shared = sharedNow;
   }
   o.updatedAt = new Date().toISOString(); writeEventRow_(r.row, o); log_('admin', 'update_event', o.eventId, '');
   return json_({ ok: true, event: adminView_(parseEvent_(o)), sharedWithCouple: sharedNow });
@@ -131,7 +133,8 @@ function deleteEvent_(b) {
     r = findEventRow_(b.eventId);
     if (!r || r.obj.status === 'deleted') return fail_('event_not_found', REFUSALS.event_not_found);
     if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') refreshAccountStorageLocked_(r.obj.ownerEmail);
-    [r.obj.folderId, r.obj.thumbsFolderId].forEach(function (id) { try { DriveApp.getFolderById(id).setTrashed(true); } catch (e) {} });
+    var driveOwner = driveOwnerForEvent_(r.obj);
+    [r.obj.folderId, r.obj.thumbsFolderId].forEach(function (id) { try { driveFolderById_(id, driveOwner).setTrashed(true); } catch (e) {} });
     var freed = readAll_('Uploads').filter(function (u) { return u.eventId === r.obj.eventId; }).reduce(function (sum, u) { return sum + (Number(u.bytes) || 0); }, 0);
     r.obj.status = 'deleted'; r.obj.updatedAt = new Date().toISOString(); writeEventRow_(r.row, r.obj);
     if (r.obj.ownerEmail && r.obj.ownerEmail !== '*') changeAccountStorageLocked_(r.obj.ownerEmail, -freed);

@@ -44,6 +44,9 @@ function doPost(e) {
       case 'adminLogout': adminLogout_(b.token); return json_({ ok: true });
       case 'stats': return stats_(scope, adminIdentity_(b.token));
       case 'listEvents': return listEvents_(scope);
+      case 'beginDriveConnect': return beginDriveConnect_(adminIdentity_(b.token), b.token);
+      case 'connectDrive': return connectDrive_(b, adminIdentity_(b.token));
+      case 'disconnectDrive': return disconnectDrive_(adminIdentity_(b.token));
       case 'createEvent': return createEvent_(b, adminIdentity_(b.token));
       case 'updateEvent': return updateEvent_(b);
       case 'setStatus': return setStatus_(b);
@@ -59,6 +62,12 @@ function doPost(e) {
     }
   } catch (err) {
     console.error(String(err && err.stack || err));       // real reason stays in Apps Script logs; guests get a safe message
+    if (String(err && err.message) === 'drive_access_required')
+      return fail_('drive_reconnect_required', 'The photographer must reconnect Google Drive before this request can finish.', true);
+    if (String(err && err.message) === 'drive_not_configured')
+      return fail_('drive_not_configured', 'Google Drive access is not configured. Please contact the site owner.', false);
+    if (String(err && err.message) === 'drive_storage_full')
+      return fail_('drive_storage_full', 'The photographer\'s Google Drive is full. Free space in Drive, then retry.', true);
     return fail_('server_error', 'The server had a problem. Please try again.', true);
   }
 }
@@ -78,7 +87,7 @@ function setupAll() {
 }
 /** EASIEST WAY for beginners: type your two values between the quotes below, save, then Run this function ONCE (see docs/SETUP.md, Part C). */
 function setupGoogleSignIn() {
-  var CLIENT_ID = '136500437411-h64022drngr36qfub9hu7rfij74j5pu8.apps.googleusercontent.com';
+  var CLIENT_ID = '136500437411-nl6asja155qqfiseioplnkfdjvhqa9jj.apps.googleusercontent.com';
   var OWNER_GOOGLE_EMAIL = 'saravanandeepak2007@gmail.com';
   setGoogleClientId(CLIENT_ID); setAdminEmails(OWNER_GOOGLE_EMAIL);
   Logger.log('Done. Google sign-in is switched on for: ' + OWNER_GOOGLE_EMAIL);
