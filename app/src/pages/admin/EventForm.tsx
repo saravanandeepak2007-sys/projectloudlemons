@@ -15,7 +15,7 @@ export function validate(v: FormValues, existingEmail = ''): Record<string, stri
   if (v.expiresAt && !validDate(v.expiresAt)) e.expiresAt = 'Enter a real date like 2027-01-30, or leave it empty for 30 days after the wedding.';
   else if (v.expiresAt && validDate(v.eventDate) && v.expiresAt < v.eventDate) e.expiresAt = 'The last upload day cannot be before the wedding date.';
   const lim = Number(v.uploadLimit);
-  if (!Number.isInteger(lim) || lim < 1 || lim > 500) e.uploadLimit = 'Choose a whole number from 1 to 500.';
+  if (!Number.isInteger(lim) || lim < 1 || lim > 5000) e.uploadLimit = 'Choose a whole number from 1 to 5000.';
   const em = v.coupleEmail.trim();
   if (em && !EMAIL_RE.test(em)) e.coupleEmail = 'That does not look like an email address.';
   else if (em && em.toLowerCase() !== existingEmail.toLowerCase() && !v.confirmed) e.confirmed = 'Please tick the box to confirm this is the couple\'s Google account.';
@@ -34,7 +34,7 @@ export function EventForm({ initial, submitLabel, busy, serverError, onSubmit, e
         <Field id="f-couple" label="Couple names" error={show('coupleNames')}><input id="f-couple" className="field" value={v.coupleNames} onChange={set('coupleNames')} maxLength={80} placeholder="Asha & Ravi" autoComplete="off" /></Field>
         <Field id="f-date" label="Wedding date" error={show('eventDate')} hint="Year-month-day, for example 2026-12-20"><input id="f-date" className="field mono" inputMode="numeric" value={v.eventDate} onChange={set('eventDate')} placeholder="2026-12-20" maxLength={10} autoComplete="off" /></Field>
         <Field id="f-exp" label="Last day for uploads (optional)" error={show('expiresAt')} hint={validDate(v.eventDate) ? `Empty = ${addDays(v.eventDate, 30)} (30 days after the wedding)` : 'Empty = 30 days after the wedding'}><input id="f-exp" className="field mono" inputMode="numeric" value={v.expiresAt} onChange={set('expiresAt')} placeholder="2027-01-19" maxLength={10} autoComplete="off" /></Field>
-        <Field id="f-limit" label="Photo limit" error={show('uploadLimit')} hint="Protects your Drive space. 1 to 500 photos."><input id="f-limit" className="field mono" inputMode="numeric" value={v.uploadLimit} onChange={set('uploadLimit')} maxLength={3} /></Field>
+        <Field id="f-limit" label="Photo limit" error={show('uploadLimit')} hint="Protects your Drive space. 1 to 5000 photos."><input id="f-limit" className="field mono" inputMode="numeric" value={v.uploadLimit} onChange={set('uploadLimit')} maxLength={4} /></Field>
         <Field id="f-email" label="Couple's Google email (optional)" error={show('coupleEmail')} hint="The couple signs in with this Google account to see the gallery. Their Drive folder is shared view-only."><input id="f-email" type="email" className="field" value={v.coupleEmail} onChange={set('coupleEmail')} placeholder="asha@gmail.com" autoComplete="off" /></Field>
       </div>
       {emailChanged && <div><label className="flex cursor-pointer items-start gap-3 text-sm"><input id="f-confirm" type="checkbox" className="mt-1 h-5 w-5 accent-pink" checked={v.confirmed} onChange={set('confirmed')} /><span>This is the couple&rsquo;s <b>Google account</b>. Google may email them a notice that a folder was shared with them.</span></label>{show('confirmed') && <p className="mt-1.5 text-[13px] font-semibold text-err" role="alert">{errs.confirmed}</p>}</div>}

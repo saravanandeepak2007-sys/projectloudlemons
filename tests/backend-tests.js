@@ -28,7 +28,9 @@ test('every admin action refuses without a valid token', () => { const e = boot(
 test('logout kills the token', () => { const e = boot(); assert.ok(e.post({ action: 'adminLogout', token: e.token }).ok); assert.eq(e.post({ action: 'stats', token: e.token }).code, 'unauthorized'); });
 test('createEvent validates input', () => { const e = boot(); const bad = o => e.post(Object.assign({ action: 'createEvent', token: e.token, title: 'T', coupleNames: 'A & B', eventDate: '2026-12-20' }, o));
   assert.eq(bad({ title: '' }).code, 'bad_request'); assert.eq(bad({ eventDate: '20-12-2026' }).code, 'bad_request'); assert.eq(bad({ eventDate: '2026-13-45' }).code, 'bad_request');
-  assert.eq(bad({ uploadLimit: 0 }).code, 'bad_request'); assert.eq(bad({ uploadLimit: 99999 }).code, 'bad_request'); assert.eq(bad({ expiresAt: '2026-01-01' }).code, 'bad_request');
+  assert.eq(bad({ uploadLimit: 0 }).code, 'bad_request'); assert.eq(bad({ uploadLimit: 5001 }).code, 'bad_request'); assert.eq(bad({ uploadLimit: 99999 }).code, 'bad_request');
+  const maxLimit = bad({ uploadLimit: 5000 }); assert.ok(maxLimit.ok && maxLimit.event.uploadLimit === 5000, '5000 photos is the maximum accepted limit');
+  assert.eq(bad({ expiresAt: '2026-01-01' }).code, 'bad_request');
   assert.eq(bad({ coupleEmail: 'not-an-email', coupleEmailConfirmed: true }).code, 'bad_request'); assert.eq(bad({ coupleEmail: 'a@gmail.com' }).code, 'bad_request', 'must confirm'); });
 test('event ids are 20 random hex chars and unique', () => { const e = boot(); const ids = new Set(); for (let i = 0; i < 40; i++) { const id = mkEvent(e).event.eventId; assert.ok(/^[a-f0-9]{20}$/.test(id)); ids.add(id); } assert.eq(ids.size, 40); });
 test('event folder is private, inside LOUD LEMONS, shared VIEW-ONLY with the couple, key stored hashed', () => {
@@ -97,7 +99,10 @@ test('stats show uploads, storage and wishes', () => { const e = boot(); const e
   const s = adm(e, 'stats'); assert.eq([s.totals.uploads, s.totals.wishes, s.totals.events], [2, 1, 1]); assert.ok(s.totals.bytes >= 1600 && s.drive.usedBytes >= 1600 && s.drive.limitBytes > 0 && s.uploadsEnabled === true); assert.ok(!JSON.stringify(s).includes('galleryKeyHash')); });
 test('update event edits fields and validates', () => { const e = boot(); const ev = mkEvent(e); const id = ev.event.eventId;
   const r = adm(e, 'updateEvent', { eventId: id, title: 'New <i>title</i>', uploadLimit: 40, theme: { accent: '#ffcc00', preset: 'sage', evil: 'x' } }); assert.ok(r.ok && r.event.title === 'New title' && r.event.uploadLimit === 40 && !('evil' in r.event.theme));
-  assert.eq(adm(e, 'updateEvent', { eventId: id, theme: { accent: 'red;}</style>' } }).event.theme.accent, undefined); assert.eq(adm(e, 'updateEvent', { eventId: id, uploadLimit: -3 }).code, 'bad_request'); });
+  assert.eq(adm(e, 'updateEvent', { eventId: id, theme: { accent: 'red;}</style>' } }).event.theme.accent, undefined);
+  assert.eq(adm(e, 'updateEvent', { eventId: id, uploadLimit: 5000 }).event.uploadLimit, 5000);
+  assert.eq(adm(e, 'updateEvent', { eventId: id, uploadLimit: 5001 }).code, 'bad_request');
+  assert.eq(adm(e, 'updateEvent', { eventId: id, uploadLimit: -3 }).code, 'bad_request'); });
 test('malformed requests are refused safely', () => { const e = boot();
   ['', '{', 'null', '[]', '"hi"', '{"action":5}', '{"action":"nope"}', '{"action":"stats"}'].forEach(b => { const r = e.post(b); assert.ok(r.ok === false && r.code, b); });
   assert.eq(e.post('x'.repeat(8 * 1024 * 1024)).code, 'too_large'); });
@@ -357,10 +362,11 @@ test('G14 workspace creation is capped at 25 new accounts per day, while repeat 
   assert.ok(e.ctx.ensureAccountWorkspace_(emails[0]).ok, 'existing workspace sign-in remains available');
   assert.eq(rows(e, 'Accounts'), e.ctx.MAX_NEW_WORKSPACES_PER_DAY);
 });
-test('G15 account photo storage is capped at 1 GB and deleted photos release the quota', () => {
+test('G15 account photo storage has a 1 TB application cap and deleted photos release the quota', () => {
   const e = bootG(), login = glogin(e, 'storage-owner@gmail.com');
   assert.ok(connectDrive(e, 'storage-owner@gmail.com', login).ok);
   const limit = e.ctx.ACCOUNT_STORAGE_LIMIT_BYTES;
+  assert.eq(limit, 1024 * 1024 * 1024 * 1024, 'per-photographer cap is 1 TB in 1024-based units');
   const made = e.post({ action: 'createEvent', token: login.token, title: 'Wedding', coupleNames: 'A & B', eventDate: '2026-12-20' });
   assert.ok(made.ok);
   e.ctx.appendObj_('StorageReservations', { email: 'storage-owner@gmail.com', eventId: made.event.eventId, uploadId: 'pending-upload', bytes: limit - 800, createdAt: new Date().toISOString() });

@@ -40,15 +40,55 @@
 html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
 body { margin: 0; background: var(--color-cream); color: var(--color-ink); font-family: var(--font-body); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
 .admin-dashboard-backdrop {
+  --admin-ivory: #fffaf4;
+  position: relative;
+  isolation: isolate;
   min-height: calc(100vh - 4rem);
-  background-color: var(--color-cream);
+  background-color: var(--admin-ivory);
   background-image:
-    radial-gradient(ellipse 38rem 28rem at 3% 3%, rgba(245, 20, 110, .10), transparent 72%),
-    radial-gradient(ellipse 40rem 28rem at 97% 4%, rgba(255, 245, 0, .18), transparent 72%),
-    radial-gradient(ellipse 46rem 26rem at 52% 100%, rgba(0, 91, 188, .08), transparent 72%),
-    radial-gradient(rgba(65, 71, 84, .055) .7px, transparent .7px);
-  background-repeat: no-repeat, no-repeat, no-repeat, repeat;
-  background-size: auto, auto, auto, 22px 22px;
+    radial-gradient(ellipse 44rem 34rem at 2% 5%, rgba(245, 20, 110, .17), transparent 72%),
+    radial-gradient(ellipse 42rem 34rem at 98% 4%, rgba(255, 224, 132, .42), transparent 70%),
+    radial-gradient(ellipse 52rem 38rem at 52% 95%, rgba(217, 185, 151, .30), transparent 74%),
+    radial-gradient(ellipse 32rem 28rem at 84% 62%, rgba(255, 245, 0, .16), transparent 72%),
+    radial-gradient(rgba(112, 82, 59, .035) .65px, transparent .8px);
+  background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat;
+  background-size: auto, auto, auto, auto, 24px 24px;
+}
+.admin-dashboard-backdrop::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 34rem 28rem at 24% 34%, rgba(255, 255, 255, .76), transparent 74%),
+    radial-gradient(ellipse 38rem 30rem at 77% 48%, rgba(249, 218, 192, .32), transparent 74%);
+  filter: blur(30px);
+}
+.admin-dashboard-backdrop .card:not(.border-err) {
+  background-color: rgba(255, 255, 255, .94);
+  border-color: rgba(117, 88, 67, .22);
+  box-shadow: 0 14px 36px -28px rgba(76, 48, 31, .40), 0 1px 3px rgba(76, 48, 31, .06);
+}
+.admin-dashboard-backdrop .card-soft {
+  background-color: rgba(255, 253, 249, .96);
+  border-color: rgba(117, 88, 67, .18);
+  box-shadow: 0 12px 32px -28px rgba(76, 48, 31, .30);
+}
+.admin-dashboard-backdrop a.card {
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+.admin-dashboard-backdrop a.card:is(:hover, :focus-visible) {
+  transform: translateY(-2px);
+  box-shadow: 0 20px 42px -26px rgba(76, 48, 31, .42), 0 4px 12px rgba(76, 48, 31, .08);
+}
+@media (max-width: 640px) {
+  .admin-dashboard-backdrop {
+    background-position: left top, right top, center bottom, right 58%, 0 0;
+  }
+  .admin-dashboard-backdrop::before {
+    filter: blur(22px);
+  }
 }
 ::selection { background: var(--color-lemon); color: var(--color-ink); }
 :focus-visible { outline: 3px solid var(--color-pink); outline-offset: 2px; }

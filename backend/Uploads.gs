@@ -173,7 +173,7 @@ function recoverUpload_(ev, uid, file, thumbBytes, b) {
     if (accountEmail) {
       var total = refreshAccountStorageLocked_(accountEmail), reservation = findStorageReservation_(accountEmail, ev.eventId, uid);
       if (total - (reservation ? Number(reservation.obj.bytes) || 0 : 0) + size > ACCOUNT_STORAGE_LIMIT_BYTES)
-        return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
+        return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 TB application photo limit. Delete photos to free space.') };
     }
     try {
       var thumbId = '', tf = driveFolderById_(ev.thumbsFolderId, driveOwner), t0 = fileByName_(tf, uid + '.jpg');
@@ -195,7 +195,7 @@ function newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder) {
   try {
     if (Number(props.getProperty(cntKey) || 0) >= ev.uploadLimit) return { fail: fail_('event_full', 'This event has reached its photo limit.') };
     if (accountEmail && refreshAccountStorageLocked_(accountEmail) + bytes.length > ACCOUNT_STORAGE_LIMIT_BYTES)
-      return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
+      return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 TB application photo limit. Delete photos to free space.') };
     var minKey = 'rl:p:' + ev.eventId + ':' + minuteBucket_(), sKey = 'ss:' + sess.id + ':p';
     if (Number(cache.get(minKey) || 0) >= EVENT_PHOTOS_PER_MIN) return { fail: fail_('rate_limited', REFUSALS.rate_limited, true) };
     if (Number(cache.get(sKey) || 0) >= SESSION_MAX_PHOTOS) return { fail: fail_('session_limit', REFUSALS.session_limit, false) };

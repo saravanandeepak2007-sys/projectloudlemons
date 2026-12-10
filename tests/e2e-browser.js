@@ -84,12 +84,12 @@ async function signIn(context, base, email, heading = /Your weddings/) {
   return page;
 }
 
-async function createWedding(page, base, title, coupleNames, coupleEmail = '') {
+async function createWedding(page, base, title, coupleNames, coupleEmail = '', photoLimit = '3') {
   await page.goto(`${base}/#/admin/new`);
   await page.getByLabel('Wedding title').fill(title);
   await page.getByLabel('Couple names').fill(coupleNames);
   await page.getByLabel('Wedding date').fill('2028-02-29');
-  await page.getByLabel('Photo limit').fill('3');
+  await page.getByLabel('Photo limit').fill(photoLimit);
   if (coupleEmail) {
     await page.getByLabel("Couple's Google email (optional)").fill(coupleEmail);
     await page.locator('#f-confirm').check();
@@ -148,7 +148,7 @@ async function main() {
       await page.getByRole('heading', { name: /Your weddings/ }).waitFor({ state: 'visible' });
       const dashboardBackground = page.locator('.admin-dashboard-backdrop');
       assert.match(await dashboardBackground.evaluate((el) => getComputedStyle(el).backgroundImage), /radial-gradient/);
-      assert.match(await dashboardBackground.evaluate((el) => getComputedStyle(el).backgroundSize), /22px 22px/);
+      assert.match(await dashboardBackground.evaluate((el) => getComputedStyle(el).backgroundSize), /24px 24px/);
       await page.getByTestId('stat-weddings').waitFor({ state: 'visible' });
       await page.getByTestId('connect-drive').click();
       await page.getByTestId('connect-drive').waitFor({ state: 'detached' });
@@ -178,14 +178,17 @@ async function main() {
       await page.getByLabel('Wedding title').fill('Date validation');
       await page.getByLabel('Couple names').fill('Asha & Ravi');
       await page.getByLabel('Wedding date').fill('2026-02-30');
+      await page.getByLabel('Photo limit').fill('5001');
       await page.getByRole('button', { name: 'Create wedding' }).click();
       await waitForText(page.locator('#f-date-err'), /real date/i, 'invalid date validation');
+      await waitForText(page.locator('#f-limit-err'), /1 to 5000/i, 'photo limit validation');
       assert.equal(await page.getByRole('dialog').count(), 0, 'invalid wedding was not created');
     });
 
     let wedding;
     await check('owner creates a wedding with leap-day date and couple access', async () => {
-      wedding = await createWedding(page, base, 'Browser test wedding', 'Asha & Ravi', 'couple@example.com');
+      wedding = await createWedding(page, base, 'Browser test wedding', 'Asha & Ravi', 'couple@example.com', '5000');
+      assert.match(await page.locator('body').innerText(), /Photos 0 of 5000 used/);
       assert.match(wedding.coupleLink, /\/album\/[a-f0-9]{20}\?k=[a-f0-9]{32}/i);
       await page.locator('[data-testid="qr"]').waitFor({ state: 'visible' });
       assert.match(await page.locator('#guest-link').inputValue(), /\/g\/[a-f0-9]{20}/i);
@@ -288,7 +291,8 @@ async function main() {
       const tenantBContext = await googleContext(browser);
       contexts.push(tenantAContext, tenantBContext);
       const tenantA = await signIn(tenantAContext, base, 'tenant-a@example.com');
-      await waitForText(tenantA.getByText(/Private workspace photo limit/), /Private workspace photo limit/i, 'private workspace quota');
+      assert.equal(await tenantA.getByText(/Private workspace photo limit/).count(), 0, 'private workspace photo limit card is hidden');
+      await tenantA.getByText(/Google Drive is connected/).waitFor({ state: 'visible' });
       const tenantEvent = await createWedding(tenantA, base, 'Tenant A wedding', 'Tenant A');
 
       const tenantB = await signIn(tenantBContext, base, 'tenant-b@example.com');

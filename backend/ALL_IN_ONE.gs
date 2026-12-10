@@ -9,10 +9,10 @@ var MAX_PHOTO_BYTES = 4 * 1024 * 1024;           // per photo, after phone compr
 var MAX_THUMB_BYTES = 120 * 1024;                // per thumbnail
 var MAX_REQUEST_CHARS = 7 * 1024 * 1024;         // whole request body
 var MAX_IMAGE_PIXELS = 64 * 1000 * 1000;         // width x height ceiling read from the JPEG header
-var ACCOUNT_STORAGE_LIMIT_BYTES = 1024 * 1024 * 1024;
+var ACCOUNT_STORAGE_LIMIT_BYTES = 1024 * 1024 * 1024 * 1024;
 var MAX_NEW_WORKSPACES_PER_DAY = 25;
 var DEFAULT_UPLOAD_LIMIT = 150;
-var MAX_UPLOAD_LIMIT = 500;
+var MAX_UPLOAD_LIMIT = 5000;
 var MAX_WISHES_PER_EVENT = 2000;
 var GALLERY_PAGE_SIZE = 12;
 var TOKEN_TTL_SEC = 6 * 60 * 60;                 // admin session: 6 h (CacheService maximum)
@@ -1002,7 +1002,7 @@ function recoverUpload_(ev, uid, file, thumbBytes, b) {
     if (accountEmail) {
       var total = refreshAccountStorageLocked_(accountEmail), reservation = findStorageReservation_(accountEmail, ev.eventId, uid);
       if (total - (reservation ? Number(reservation.obj.bytes) || 0 : 0) + size > ACCOUNT_STORAGE_LIMIT_BYTES)
-        return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
+        return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 TB application photo limit. Delete photos to free space.') };
     }
     try {
       var thumbId = '', tf = driveFolderById_(ev.thumbsFolderId, driveOwner), t0 = fileByName_(tf, uid + '.jpg');
@@ -1024,7 +1024,7 @@ function newUpload_(ev, uid, bytes, thumbBytes, b, sess, folder) {
   try {
     if (Number(props.getProperty(cntKey) || 0) >= ev.uploadLimit) return { fail: fail_('event_full', 'This event has reached its photo limit.') };
     if (accountEmail && refreshAccountStorageLocked_(accountEmail) + bytes.length > ACCOUNT_STORAGE_LIMIT_BYTES)
-      return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 GB photo storage limit. Delete photos to free space.') };
+      return { fail: fail_('account_storage_full', 'This photographer workspace has reached its 1 TB application photo limit. Delete photos to free space.') };
     var minKey = 'rl:p:' + ev.eventId + ':' + minuteBucket_(), sKey = 'ss:' + sess.id + ':p';
     if (Number(cache.get(minKey) || 0) >= EVENT_PHOTOS_PER_MIN) return { fail: fail_('rate_limited', REFUSALS.rate_limited, true) };
     if (Number(cache.get(sKey) || 0) >= SESSION_MAX_PHOTOS) return { fail: fail_('session_limit', REFUSALS.session_limit, false) };
